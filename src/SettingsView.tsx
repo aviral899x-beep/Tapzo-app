@@ -22,15 +22,15 @@ import {
   DEFAULT_NOTIFICATION_SETTINGS,
   normalizeNotificationSettings,
   qrService,
-} from '../qrService';
-import { SUPABASE_URL, SupabaseHealthStatus } from '../supabaseClient';
+} from './qrService';
+import { SUPABASE_URL, SupabaseHealthStatus } from './supabaseClient';
 import { AlertEventLog, AppSettings, DynamicQR, NotificationSettings } from '../types/qr';
 import {
   BrowserPushPermission,
   getBrowserPushPermission,
   requestBrowserPushPermission,
-} from '../notifications';
-import { isValidEmail, validateCustomBaseDomain } from '../validation';
+} from './notifications';
+import { isValidEmail, validateCustomBaseDomain } from './validation';
 
 interface SettingsViewProps {
   settings: AppSettings;
