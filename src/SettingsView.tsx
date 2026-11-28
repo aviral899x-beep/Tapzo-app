@@ -17,14 +17,14 @@ import {
   Sparkles,
   Upload,
 } from 'lucide-react';
-import { ConfirmModal } from './components/ConfirmModal';
+import { ConfirmModal } from './ConfirmModal';
 import {
   DEFAULT_NOTIFICATION_SETTINGS,
   normalizeNotificationSettings,
   qrService,
 } from './qrService';
 import { SUPABASE_URL, SupabaseHealthStatus } from './supabaseClient';
-import { AlertEventLog, AppSettings, DynamicQR, NotificationSettings } from '../types/qr';
+import { AlertEventLog, AppSettings, DynamicQR, NotificationSettings } from './types/qr';
 import {
   BrowserPushPermission,
   getBrowserPushPermission,
