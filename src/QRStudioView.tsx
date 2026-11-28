@@ -14,9 +14,9 @@ import {
   UserCheck,
   Wallet,
 } from 'lucide-react';
-import { InteractiveQRPreview } from '../components/InteractiveQRPreview';
-import { PublicDomainWarningBanner } from '../components/PublicDomainWarningBanner';
-import { SmartCardRenderer } from '../components/SmartCardRenderer';
+import { InteractiveQRPreview } from './InteractiveQRPreview';
+import { PublicDomainWarningBanner } from './PublicDomainWarningBanner';
+import { SmartCardRenderer } from './SmartCardRenderer';
 import {
   createEmptyProfile,
   DEFAULT_AVATARS,
@@ -24,7 +24,7 @@ import {
   generateUniqueSlug,
   normalizeCustomization,
   qrService,
-} from '../services/qrService';
+} from './qrService';
 import {
   AppSettings,
   CardTheme,
@@ -45,7 +45,7 @@ import {
   isValidPhone,
   isValidUpiId,
   validateUrl,
-} from '../utils/validation';
+} from './validation';
 
 interface QRStudioViewProps {
   existingQr?: DynamicQR;
