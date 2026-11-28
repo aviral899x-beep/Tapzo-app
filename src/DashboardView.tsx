@@ -22,8 +22,8 @@ import { ConfirmModal } from './ConfirmModal';
 import { QRCodeGraphic } from './QRCodeGraphic';
 import { QuickAssignModal } from './QuickAssignModal';
 import { qrService } from './qrService';
-import { AppSettings, DynamicQR, QRMode, QRStatus, ScanLog } from '../types/qr';
-import { downloadQRPng, downloadQRSvg } from '../utils/qrExport';
+import { AppSettings, DynamicQR, QRMode, QRStatus, ScanLog } from './types/qr';
+import { downloadQRPng, downloadQRSvg } from './qrExport';
 
 interface DashboardViewProps {
   qrs: DynamicQR[];
