@@ -17,7 +17,7 @@ import {
   Sparkles,
   Upload,
 } from 'lucide-react';
-import { ConfirmModal } from '../components/ConfirmModal';
+import { ConfirmModal } from './components/ConfirmModal';
 import {
   DEFAULT_NOTIFICATION_SETTINGS,
   normalizeNotificationSettings,
