@@ -1,4 +1,4 @@
-import { AlertEventLog, QRTier } from '../types/qr';
+import { AlertEventLog, QRTier } from './types/qr';
 import { isValidEmail } from './validation';
 
 export type BrowserPushPermission = NotificationPermission | 'unsupported';
