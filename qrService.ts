@@ -1,0 +1,1969 @@
+import {
+  AlertEventLog,
+  AppSettings,
+  CardTheme,
+  DynamicQR,
+  FullQRThemeConfig,
+  NotificationSettings,
+  QRBatch,
+  QRCustomization,
+  QRMode,
+  QRStatus,
+  QRTier,
+  RedirectData,
+  ScanLog,
+  SmartProfileData,
+  TapzoBackupPayload,
+  UpiData,
+  WhatsAppData,
+} from '../types/qr';
+import { dispatchBrowserPushNotification, getTierLabel } from '../utils/notifications';
+import {
+  buildUpiUrl,
+  buildWhatsAppUrl,
+  isValidEmail,
+  validateAnySafeProtocolUrl,
+  validateCustomBaseDomain,
+  validateUrl,
+} from '../utils/validation';
+import { supabase } from './supabaseClient';
+
+const LOCAL_PREF_KEYS = {
+  SETTINGS: 'tapzo_settings_v1',
+  ALERTS: 'tapzo_alerts_v1',
+  READ_ALERT_IDS: 'tapzo_read_alert_scan_ids_v1',
+} as const;
+
+interface DbBatchRow {
+  id: string;
+  batch_name: string;
+  prefix: string | null;
+  quantity: number;
+  created_at: string;
+}
+
+interface DbQrCodeRow {
+  id: string;
+  slug: string;
+  title: string;
+  client_name: string | null;
+  batch_id: string | null;
+  mode: QRMode;
+  destination_url: string | null;
+  fallback_url: string | null;
+  status: QRStatus;
+  qr_style_json: unknown;
+  total_scans: number | null;
+  created_at: string;
+  updated_at: string;
+}
+
+interface DbSmartProfileRow {
+  id: string;
+  qr_id: string;
+  full_name: string | null;
+  designation: string | null;
+  company_name: string | null;
+  bio: string | null;
+  avatar_url: string | null;
+  phone: string | null;
+  whatsapp_number: string | null;
+  email: string | null;
+  website_url: string | null;
+  upi_id: string | null;
+  social_links_json: unknown;
+  save_contact_vcf_enabled: boolean | null;
+  created_at: string;
+  updated_at: string;
+}
+
+interface DbScanLogRow {
+  id: string;
+  qr_id: string;
+  slug: string;
+  scanned_at: string;
+  device_type: string | null;
+  os_or_browser: string | null;
+  referrer: string | null;
+  city_or_region: string | null;
+}
+
+interface TapzoStyleMeta {
+  priorityTier?: QRTier;
+  assigned?: boolean;
+  whatsapp?: WhatsAppData;
+  upi?: UpiData;
+  redirect?: RedirectData;
+}
+
+export const DEFAULT_NOTIFICATION_SETTINGS: NotificationSettings = {
+  enabled: true,
+  browserPushEnabled: true,
+  emailAlertEnabled: false,
+  alertEmail: '',
+  triggerOnFlagship: true,
+  triggerOnHighValue: true,
+};
+
+export function normalizeNotificationSettings(
+  raw?: Partial<NotificationSettings>
+): NotificationSettings {
+  const email = (raw?.alertEmail || '').trim();
+  return {
+    enabled: raw?.enabled !== false,
+    browserPushEnabled: raw?.browserPushEnabled !== false,
+    emailAlertEnabled: Boolean(raw?.emailAlertEnabled),
+    alertEmail: email && isValidEmail(email) ? email : '',
+    triggerOnFlagship: raw?.triggerOnFlagship !== false,
+    triggerOnHighValue: raw?.triggerOnHighValue !== false,
+  };
+}
+
+export const DEFAULT_AVATARS = [
+  {
+    id: 'aarav',
+    label: 'Executive Portrait 1',
+    url: '/src/assets/images/avatar_aarav_mehta_1795857790208.jpg',
+  },
+  {
+    id: 'ananya',
+    label: 'Executive Portrait 2',
+    url: '/src/assets/images/avatar_ananya_rao_1795857789905.jpg',
+  },
+] as const;
+
+const DEFAULT_FULL_THEME: FullQRThemeConfig = {
+  themeMode: 'classic',
+  gradientType: 'linear',
+  secondaryColor: '#2563EB',
+  eyeColor: '',
+  moduleShape: 'square',
+  eyeShape: 'square',
+  backdropImageUrl: '',
+  backdropOpacity: 26,
+  backdropScrim: 'light',
+  contrastBoostHalo: true,
+  watermarkTag: '',
+};
+
+export const DEFAULT_CUSTOMIZATION: QRCustomization = {
+  fgColor: '#0B0F17',
+  bgColor: '#FFFFFF',
+  showTapzoBadge: true,
+  errorCorrection: 'H',
+  centerMode: 'tapzo',
+  customLogoUrl: '',
+  centerSizePct: 20,
+  centerShape: 'rounded',
+  centerRing: 'white',
+  showCaption: false,
+  captionText: '',
+  ...DEFAULT_FULL_THEME,
+  fullTheme: { ...DEFAULT_FULL_THEME },
+};
+
+export function normalizeCustomization(raw?: Partial<QRCustomization>): QRCustomization {
+  const ft = raw?.fullTheme;
+  const centerMode =
+    raw?.centerMode || (raw?.showTapzoBadge === false ? 'none' : 'tapzo');
+  const themeMode = raw?.themeMode || ft?.themeMode || 'classic';
+  const rawGradient = raw?.gradientType || ft?.gradientType;
+  const gradientType = rawGradient === 'radial' ? 'radial' : 'linear';
+  const rawModule = raw?.moduleShape || ft?.moduleShape;
+  const rawModuleShape = rawModule === 'dots' ? 'dot' : rawModule;
+  const moduleShape =
+    rawModuleShape === 'dot' ||
+    rawModuleShape === 'circle' ||
+    rawModuleShape === 'rounded' ||
+    rawModuleShape === 'square' ||
+    rawModuleShape === 'classy'
+      ? rawModuleShape
+      : 'square';
+
+  const eyeShape = raw?.eyeShape || ft?.eyeShape || 'square';
+  const secondaryColor = raw?.secondaryColor || ft?.secondaryColor || '#2563EB';
+  const eyeColor = raw?.eyeColor ?? ft?.eyeColor ?? '';
+  const backdropImageUrl = raw?.backdropImageUrl ?? ft?.backdropImageUrl ?? '';
+  const backdropOpacity = Math.max(
+    10,
+    Math.min(45, raw?.backdropOpacity ?? ft?.backdropOpacity ?? 26)
+  );
+  const backdropScrim = raw?.backdropScrim || ft?.backdropScrim || 'light';
+  const contrastBoostHalo =
+    raw?.contrastBoostHalo !== undefined
+      ? raw.contrastBoostHalo !== false
+      : ft?.contrastBoostHalo !== false;
+  const watermarkTag = raw?.watermarkTag ?? ft?.watermarkTag ?? '';
+
+  const errorCorrection =
+    centerMode !== 'none' || themeMode === 'shop_backdrop'
+      ? 'H'
+      : raw?.errorCorrection || 'H';
+
+  const fullTheme: FullQRThemeConfig = {
+    themeMode,
+    gradientType,
+    secondaryColor,
+    eyeColor,
+    moduleShape,
+    eyeShape,
+    backdropImageUrl,
+    backdropOpacity,
+    backdropScrim,
+    contrastBoostHalo,
+    watermarkTag,
+  };
+
+  return {
+    fgColor: raw?.fgColor || '#0B0F17',
+    bgColor: raw?.bgColor || '#FFFFFF',
+    showTapzoBadge: centerMode === 'tapzo',
+    errorCorrection,
+    centerMode,
+    customLogoUrl: raw?.customLogoUrl || '',
+    centerSizePct: Math.max(16, Math.min(24, raw?.centerSizePct ?? 20)),
+    centerShape: raw?.centerShape || 'rounded',
+    centerRing: raw?.centerRing || 'white',
+    showCaption: Boolean(raw?.showCaption),
+    captionText: raw?.captionText || '',
+    ...fullTheme,
+    fullTheme,
+  };
+}
+
+function parseJsonObject(raw: unknown): Record<string, unknown> | null {
+  if (!raw) return null;
+  if (typeof raw === 'object' && !Array.isArray(raw)) {
+    return raw as Record<string, unknown>;
+  }
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export function serializeQrStyleJson(customization: QRCustomization): string {
+  const normalized = normalizeCustomization(customization);
+  return JSON.stringify(normalized);
+}
+
+export function deserializeQrStyleJson(
+  rawJson?: unknown,
+  fallback?: Partial<QRCustomization>
+): QRCustomization {
+  const parsed = parseJsonObject(rawJson) as Partial<QRCustomization> | null;
+  if (!parsed) {
+    return normalizeCustomization(fallback);
+  }
+  const mergedFullTheme = {
+    ...(fallback?.fullTheme || {}),
+    ...(parsed?.fullTheme || {}),
+  };
+  return normalizeCustomization({
+    ...(fallback || {}),
+    ...(parsed || {}),
+    ...(parsed?.fullTheme ? parsed.fullTheme : {}),
+    fullTheme: mergedFullTheme as FullQRThemeConfig,
+  });
+}
+
+export const createEmptyProfile = (): SmartProfileData => ({
+  fullName: '',
+  designation: '',
+  company: 'TAPZO',
+  bio: '',
+  avatarUrl: '',
+  phone: '',
+  whatsapp: '',
+  email: '',
+  website: '',
+  upiId: '',
+  instagram: '',
+  linkedin: '',
+  youtube: '',
+  googleMaps: '',
+  cardTheme: 'obsidian',
+  saveContactVcfEnabled: true,
+});
+
+export function generateUniqueSlug(existingSlugs: Set<string>): string {
+  const alphabet = 'abcdefghjkmnpqrstuvwxyz23456789';
+  for (let attempt = 0; attempt < 50; attempt++) {
+    let code = '';
+    for (let i = 0; i < 6; i++) {
+      code += alphabet[Math.floor(Math.random() * alphabet.length)];
+    }
+    const slug = `tpz-${code}`;
+    if (!existingSlugs.has(slug)) {
+      return slug;
+    }
+  }
+  return `tpz-${Date.now().toString(36).slice(-6)}`;
+}
+
+export function generateId(prefix = 'id'): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function readLocalJson<T>(key: string, fallback: T): T {
+  try {
+    if (typeof localStorage === 'undefined') return fallback;
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeLocalJson<T>(key: string, value: T): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(key, JSON.stringify(value));
+    }
+  } catch {
+    // Non-critical UI preference storage
+  }
+}
+
+function formatSupabaseError(err: unknown, context?: string): string {
+  if (!err) return context ? `${context}: Unknown database error.` : 'Unknown database error.';
+  if (typeof err === 'string') return context ? `${context}: ${err}` : err;
+  const obj = err as { message?: string; details?: string; hint?: string; code?: string };
+  const parts = [obj.message, obj.details, obj.hint].filter(Boolean);
+  const base = parts.length > 0 ? parts.join(' — ') : 'Database request failed.';
+  if (obj.code === '42501' || /row-level security|permission denied/i.test(base)) {
+    return `${context ? `${context}: ` : ''}Permission blocked by Supabase RLS policy (${base}).`;
+  }
+  if (obj.code === '23505') {
+    return `${context ? `${context}: ` : ''}A record with that unique slug already exists.`;
+  }
+  return context ? `${context}: ${base}` : base;
+}
+
+function parseDestinationFallback(
+  mode: QRMode,
+  destinationUrl: string,
+  fallbackUrl: string
+): { redirect: RedirectData; whatsapp: WhatsAppData; upi: UpiData } {
+  const redirect: RedirectData = {
+    targetUrl: destinationUrl || 'https://tapzo.in',
+    fallbackUrl: fallbackUrl || '',
+  };
+  let whatsapp: WhatsAppData = { phone: '', message: '' };
+  let upi: UpiData = { upiId: '', payeeName: '', amount: '', note: '' };
+
+  if (mode === 'WHATSAPP' && destinationUrl) {
+    try {
+      const parsed = new URL(destinationUrl);
+      if (/wa\.me$/i.test(parsed.hostname)) {
+        const digits = parsed.pathname.replace(/\//g, '').trim();
+        whatsapp = {
+          phone: digits ? `+${digits}` : '',
+          message: parsed.searchParams.get('text') || '',
+        };
+      }
+    } catch {
+      // Ignore parse failure
+    }
+  }
+
+  if (mode === 'UPI_PAYMENT' && destinationUrl.toLowerCase().startsWith('upi://pay')) {
+    try {
+      const qs = destinationUrl.split('?')[1] || '';
+      const params = new URLSearchParams(qs);
+      upi = {
+        upiId: params.get('pa') || '',
+        payeeName: params.get('pn') || '',
+        amount: params.get('am') || '',
+        note: params.get('tn') || '',
+      };
+    } catch {
+      // Ignore parse failure
+    }
+  }
+
+  return { redirect, whatsapp, upi };
+}
+
+function buildDestinationUrlForDb(qr: {
+  mode: QRMode;
+  redirect: RedirectData;
+  whatsapp: WhatsAppData;
+  upi: UpiData;
+  profile: SmartProfileData;
+}): string {
+  switch (qr.mode) {
+    case 'REDIRECT_URL':
+      return qr.redirect.targetUrl || 'https://tapzo.in';
+    case 'WHATSAPP':
+      return buildWhatsAppUrl(qr.whatsapp.phone, qr.whatsapp.message) || '';
+    case 'UPI_PAYMENT':
+      return buildUpiUrl(qr.upi.upiId, qr.upi.payeeName, qr.upi.amount, qr.upi.note) || '';
+    case 'SMART_PROFILE':
+      return qr.profile.website || '';
+  }
+}
+
+function buildDbStylePayload(
+  customization: QRCustomization,
+  meta: TapzoStyleMeta
+): Record<string, unknown> {
+  const normalized = normalizeCustomization(customization);
+  return {
+    ...normalized,
+    _tapzo: meta,
+  };
+}
+
+function hydrateSmartProfileRow(row?: DbSmartProfileRow | null): SmartProfileData {
+  if (!row) return createEmptyProfile();
+  const social = parseJsonObject(row.social_links_json) || {};
+  const cardThemeRaw = String(social.cardTheme || 'obsidian');
+  const cardTheme: CardTheme =
+    cardThemeRaw === 'indigo' || cardThemeRaw === 'emerald' || cardThemeRaw === 'ivory'
+      ? cardThemeRaw
+      : 'obsidian';
+
+  return {
+    fullName: row.full_name || '',
+    designation: row.designation || '',
+    company: row.company_name || 'TAPZO',
+    bio: row.bio || '',
+    avatarUrl: row.avatar_url || '',
+    phone: row.phone || '',
+    whatsapp: row.whatsapp_number || '',
+    email: row.email || '',
+    website: row.website_url || '',
+    upiId: row.upi_id || '',
+    instagram: String(social.instagram || ''),
+    linkedin: String(social.linkedin || ''),
+    youtube: String(social.youtube || ''),
+    googleMaps: String(social.googleMaps || ''),
+    cardTheme,
+    saveContactVcfEnabled: row.save_contact_vcf_enabled !== false,
+  };
+}
+
+function buildSmartProfileDbRow(qrId: string, profile: SmartProfileData) {
+  const now = new Date().toISOString();
+  return {
+    qr_id: qrId,
+    full_name: profile.fullName || '',
+    designation: profile.designation || '',
+    company_name: profile.company || '',
+    bio: profile.bio || '',
+    avatar_url: profile.avatarUrl || '',
+    phone: profile.phone || '',
+    whatsapp_number: profile.whatsapp || '',
+    email: profile.email || '',
+    website_url: profile.website || '',
+    upi_id: profile.upiId || '',
+    social_links_json: {
+      instagram: profile.instagram || '',
+      linkedin: profile.linkedin || '',
+      youtube: profile.youtube || '',
+      googleMaps: profile.googleMaps || '',
+      cardTheme: profile.cardTheme || 'obsidian',
+    },
+    save_contact_vcf_enabled: profile.saveContactVcfEnabled !== false,
+    updated_at: now,
+  };
+}
+
+function hydrateQrRow(
+  row: DbQrCodeRow,
+  profileRow?: DbSmartProfileRow | null,
+  batchName?: string
+): DynamicQR {
+  const styleObj = parseJsonObject(row.qr_style_json);
+  const meta = (styleObj?._tapzo as TapzoStyleMeta | undefined) || undefined;
+  const customization = deserializeQrStyleJson(row.qr_style_json);
+  const qr_style_json = serializeQrStyleJson(customization);
+
+  const parsedFallback = parseDestinationFallback(
+    row.mode,
+    row.destination_url || '',
+    row.fallback_url || ''
+  );
+
+  const profile = hydrateSmartProfileRow(profileRow);
+  const redirect: RedirectData = {
+    targetUrl:
+      row.mode === 'REDIRECT_URL'
+        ? row.destination_url || meta?.redirect?.targetUrl || 'https://tapzo.in'
+        : meta?.redirect?.targetUrl || parsedFallback.redirect.targetUrl || 'https://tapzo.in',
+    fallbackUrl: row.fallback_url ?? meta?.redirect?.fallbackUrl ?? '',
+  };
+  const whatsapp: WhatsAppData =
+    meta?.whatsapp ||
+    (parsedFallback.whatsapp.phone
+      ? parsedFallback.whatsapp
+      : { phone: profile.whatsapp || profile.phone || '', message: '' });
+  const upi: UpiData =
+    meta?.upi ||
+    (parsedFallback.upi.upiId
+      ? parsedFallback.upi
+      : { upiId: profile.upiId || '', payeeName: profile.fullName || '', amount: '', note: '' });
+
+  const priorityTier: QRTier =
+    meta?.priorityTier === 'FLAGSHIP' || meta?.priorityTier === 'HIGH_VALUE'
+      ? meta.priorityTier
+      : 'STANDARD';
+
+  const assigned =
+    meta?.assigned !== undefined
+      ? Boolean(meta.assigned)
+      : Boolean(row.client_name && row.client_name !== 'Unassigned Card');
+
+  const status: QRStatus =
+    row.status === 'PAUSED' || row.status === 'ARCHIVED' ? row.status : 'ACTIVE';
+
+  return {
+    id: row.id,
+    slug: row.slug,
+    title: row.title || `TAPZO ${row.slug}`,
+    clientName: row.client_name || '',
+    mode: row.mode || 'SMART_PROFILE',
+    status,
+    priorityTier,
+    assigned,
+    batchId: row.batch_id || undefined,
+    batchName,
+    profile,
+    redirect,
+    whatsapp,
+    upi,
+    customization,
+    qr_style_json,
+    scanCount: Number(row.total_scans ?? 0),
+    createdAt: row.created_at || new Date().toISOString(),
+    updatedAt: row.updated_at || row.created_at || new Date().toISOString(),
+  };
+}
+
+function hydrateScanLogRow(
+  row: DbScanLogRow,
+  qrById: Map<string, DynamicQR>
+): ScanLog {
+  const owner = qrById.get(row.qr_id);
+  const rawDevice = (row.device_type || '').toLowerCase();
+  const deviceType: 'Mobile' | 'Desktop' | 'Tablet' =
+    rawDevice === 'tablet'
+      ? 'Tablet'
+      : rawDevice === 'desktop'
+        ? 'Desktop'
+        : 'Mobile';
+
+  const osBrowser = (row.os_or_browser || '').trim();
+  let os = 'Unknown OS';
+  let browser = 'Browser';
+  if (osBrowser.includes(' · ')) {
+    const [p1, p2] = osBrowser.split(' · ');
+    os = p1?.trim() || os;
+    browser = p2?.trim() || browser;
+  } else if (osBrowser.includes(' / ')) {
+    const [p1, p2] = osBrowser.split(' / ');
+    os = p1?.trim() || os;
+    browser = p2?.trim() || browser;
+  } else if (osBrowser) {
+    os = osBrowser;
+  }
+
+  const referrer = row.referrer || '';
+  const source: 'Public Link' | 'Simulator' = /simulator/i.test(referrer)
+    ? 'Simulator'
+    : 'Public Link';
+
+  return {
+    id: row.id,
+    qrId: row.qr_id,
+    slug: row.slug || owner?.slug || '',
+    qrTitle: owner?.title || row.slug || 'TAPZO QR',
+    mode: owner?.mode || 'SMART_PROFILE',
+    timestamp: row.scanned_at || new Date().toISOString(),
+    deviceType,
+    browser,
+    os,
+    source,
+    referrer: referrer || undefined,
+    cityOrRegion: row.city_or_region || undefined,
+  };
+}
+
+function detectClientEnvironment(): {
+  deviceType: 'Mobile' | 'Desktop' | 'Tablet';
+  browser: string;
+  os: string;
+} {
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+  const isTablet = /iPad|Tablet|PlayBook|Silk/i.test(ua);
+  const isMobile = !isTablet && /Mobi|Android|iPhone|iPod/i.test(ua);
+  const deviceType: 'Mobile' | 'Desktop' | 'Tablet' = isTablet
+    ? 'Tablet'
+    : isMobile
+      ? 'Mobile'
+      : 'Desktop';
+
+  let browser = 'Chrome';
+  if (/Edg\//i.test(ua)) browser = 'Edge';
+  else if (/OPR\//i.test(ua)) browser = 'Opera';
+  else if (/Firefox\//i.test(ua)) browser = 'Firefox';
+  else if (/Safari\//i.test(ua) && !/Chrome\//i.test(ua)) browser = 'Safari';
+
+  let os = 'Desktop OS';
+  if (/iPhone|iPad|iPod/i.test(ua)) os = 'iOS';
+  else if (/Android/i.test(ua)) os = 'Android';
+  else if (/Mac OS X/i.test(ua)) os = 'macOS';
+  else if (/Windows/i.test(ua)) os = 'Windows';
+  else if (/Linux/i.test(ua)) os = 'Linux';
+
+  return { deviceType, browser, os };
+}
+
+function getClientRegionHint(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Direct';
+  } catch {
+    return 'Direct';
+  }
+}
+
+export const qrService = {
+  getSettings(): AppSettings {
+    const stored = readLocalJson<AppSettings>(LOCAL_PREF_KEYS.SETTINGS, {
+      customBaseDomain: '',
+      organizationName: 'TAPZO',
+      notifications: { ...DEFAULT_NOTIFICATION_SETTINGS },
+    });
+    return {
+      customBaseDomain: stored.customBaseDomain || '',
+      organizationName: stored.organizationName || 'TAPZO',
+      notifications: normalizeNotificationSettings(stored.notifications),
+    };
+  },
+
+  saveSettings(next: AppSettings): AppSettings {
+    const domainCheck = validateCustomBaseDomain(next.customBaseDomain);
+    const cleaned: AppSettings = {
+      customBaseDomain: domainCheck.valid ? domainCheck.normalized : '',
+      organizationName: next.organizationName.trim() || 'TAPZO',
+      notifications: normalizeNotificationSettings(next.notifications),
+    };
+    writeLocalJson(LOCAL_PREF_KEYS.SETTINGS, cleaned);
+    return cleaned;
+  },
+
+  getResolverBaseUrl(settings?: AppSettings): string {
+    const activeSettings = settings || this.getSettings();
+    const custom = activeSettings.customBaseDomain.trim().replace(/\/+$/, '');
+    if (custom) return custom;
+    if (typeof window !== 'undefined' && window.location?.origin) {
+      return window.location.origin;
+    }
+    return 'https://qr.tapzo.in';
+  },
+
+  getResolverUrl(slug: string, settings?: AppSettings): string {
+    const base = this.getResolverBaseUrl(settings);
+    return `${base}/q/${slug}`;
+  },
+
+  getAlerts(): AlertEventLog[] {
+    const alerts = readLocalJson<AlertEventLog[]>(LOCAL_PREF_KEYS.ALERTS, []);
+    return [...alerts].sort(
+      (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
+    );
+  },
+
+  markAllAlertsRead(): AlertEventLog[] {
+    const alerts = this.getAlerts().map((a) => ({ ...a, read: true }));
+    writeLocalJson(LOCAL_PREF_KEYS.ALERTS, alerts);
+    return alerts;
+  },
+
+  clearAlerts(): void {
+    writeLocalJson(LOCAL_PREF_KEYS.ALERTS, []);
+  },
+
+  async loadWorkspaceData(): Promise<{
+    qrs: DynamicQR[];
+    batches: QRBatch[];
+    scans: ScanLog[];
+    alerts: AlertEventLog[];
+    settings: AppSettings;
+  }> {
+    const [qrsRes, profilesRes, batchesRes, scansRes] = await Promise.all([
+      supabase.from('qr_codes').select('*').order('updated_at', { ascending: false }),
+      supabase.from('smart_profiles').select('*'),
+      supabase.from('qr_batches').select('*').order('created_at', { ascending: false }),
+      supabase.from('scan_logs').select('*').order('scanned_at', { ascending: false }).limit(1500),
+    ]);
+
+    if (qrsRes.error) throw new Error(formatSupabaseError(qrsRes.error, 'Failed to load qr_codes'));
+    if (profilesRes.error) {
+      throw new Error(formatSupabaseError(profilesRes.error, 'Failed to load smart_profiles'));
+    }
+    if (batchesRes.error) {
+      throw new Error(formatSupabaseError(batchesRes.error, 'Failed to load qr_batches'));
+    }
+    if (scansRes.error) {
+      throw new Error(formatSupabaseError(scansRes.error, 'Failed to load scan_logs'));
+    }
+
+    const dbQrs = (qrsRes.data || []) as DbQrCodeRow[];
+    const dbProfiles = (profilesRes.data || []) as DbSmartProfileRow[];
+    const dbBatches = (batchesRes.data || []) as DbBatchRow[];
+    const dbScans = (scansRes.data || []) as DbScanLogRow[];
+
+    const profileByQrId = new Map<string, DbSmartProfileRow>(
+      dbProfiles.map((p) => [p.qr_id, p])
+    );
+    const batchNameById = new Map<string, string>(
+      dbBatches.map((b) => [b.id, b.batch_name])
+    );
+
+    const qrs: DynamicQR[] = dbQrs.map((row) =>
+      hydrateQrRow(
+        row,
+        profileByQrId.get(row.id) || null,
+        row.batch_id ? batchNameById.get(row.batch_id) : undefined
+      )
+    );
+
+    const qrById = new Map(qrs.map((q) => [q.id, q]));
+
+    const batches: QRBatch[] = dbBatches.map((b) => {
+      const ownedQrs = qrs.filter((q) => q.batchId === b.id);
+      return {
+        id: b.id,
+        name: b.batch_name,
+        prefix: b.prefix || 'tpz',
+        count: ownedQrs.length > 0 ? ownedQrs.length : Number(b.quantity || 0),
+        defaultMode: ownedQrs[0]?.mode || 'SMART_PROFILE',
+        createdAt: b.created_at,
+        qrIds: ownedQrs.map((q) => q.id),
+      };
+    });
+
+    const scans: ScanLog[] = dbScans.map((s) => hydrateScanLogRow(s, qrById));
+    const alerts = this.syncAlertsFromScanLogs(scans, qrs);
+
+    return {
+      qrs,
+      batches,
+      scans,
+      alerts,
+      settings: this.getSettings(),
+    };
+  },
+
+  async fetchLiveScanSummary(): Promise<{
+    totalQrs: number;
+    activeQrs: number;
+    pausedQrs: number;
+    totalScans: number;
+    syncedAt: string;
+  }> {
+    const { data, error } = await supabase
+      .from('qr_codes')
+      .select('id, status, total_scans');
+
+    if (error) {
+      throw new Error(formatSupabaseError(error, 'Failed to aggregate live scan counts'));
+    }
+
+    const rows = (data || []) as Array<{
+      id: string;
+      status: QRStatus;
+      total_scans: number | null;
+    }>;
+
+    let activeQrs = 0;
+    let pausedQrs = 0;
+    let totalScans = 0;
+
+    for (const row of rows) {
+      if (row.status === 'ACTIVE') activeQrs++;
+      else if (row.status === 'PAUSED') pausedQrs++;
+      totalScans += Number(row.total_scans ?? 0);
+    }
+
+    return {
+      totalQrs: rows.length,
+      activeQrs,
+      pausedQrs,
+      totalScans,
+      syncedAt: new Date().toISOString(),
+    };
+  },
+
+  subscribeToRealtimeDashboard(
+    onChange: (payload: {
+      table: 'qr_codes' | 'scan_logs';
+      eventType: string;
+      newRecord?: Record<string, unknown>;
+    }) => void,
+    onStatusChange?: (subscribed: boolean) => void
+  ): () => void {
+    const channel = supabase
+      .channel('tapzo-dashboard-realtime')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'qr_codes' },
+        (payload) => {
+          onChange({
+            table: 'qr_codes',
+            eventType: payload.eventType,
+            newRecord:
+              payload.new && typeof payload.new === 'object'
+                ? (payload.new as Record<string, unknown>)
+                : undefined,
+          });
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'scan_logs' },
+        (payload) => {
+          onChange({
+            table: 'scan_logs',
+            eventType: payload.eventType,
+            newRecord:
+              payload.new && typeof payload.new === 'object'
+                ? (payload.new as Record<string, unknown>)
+                : undefined,
+          });
+        }
+      )
+      .subscribe((status) => {
+        if (onStatusChange) {
+          onStatusChange(status === 'SUBSCRIBED');
+        }
+      });
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  },
+
+  async getQRBySlug(slug: string): Promise<DynamicQR | null> {
+    const cleanSlug = slug.trim().toLowerCase();
+    const { data: qrRow, error } = await supabase
+      .from('qr_codes')
+      .select('*')
+      .eq('slug', cleanSlug)
+      .maybeSingle();
+
+    if (error) {
+      throw new Error(formatSupabaseError(error, 'Failed to resolve QR slug'));
+    }
+    if (!qrRow) return null;
+
+    const typedRow = qrRow as DbQrCodeRow;
+    let profileRow: DbSmartProfileRow | null = null;
+    if (typedRow.mode === 'SMART_PROFILE') {
+      const { data: profData } = await supabase
+        .from('smart_profiles')
+        .select('*')
+        .eq('qr_id', typedRow.id)
+        .maybeSingle();
+      profileRow = (profData as DbSmartProfileRow | null) || null;
+    }
+
+    let batchName: string | undefined;
+    if (typedRow.batch_id) {
+      const { data: batchData } = await supabase
+        .from('qr_batches')
+        .select('batch_name')
+        .eq('id', typedRow.batch_id)
+        .maybeSingle();
+      batchName = (batchData as { batch_name?: string } | null)?.batch_name;
+    }
+
+    return hydrateQrRow(typedRow, profileRow, batchName);
+  },
+
+  async createQR(
+    input: Omit<DynamicQR, 'id' | 'slug' | 'scanCount' | 'createdAt' | 'updatedAt'> & {
+      slug?: string;
+    }
+  ): Promise<DynamicQR> {
+    const { data: slugRows, error: slugErr } = await supabase.from('qr_codes').select('slug');
+    if (slugErr) throw new Error(formatSupabaseError(slugErr, 'Failed to verify unique slug'));
+
+    const existingSlugs = new Set(
+      ((slugRows || []) as Array<{ slug: string }>).map((r) => r.slug.toLowerCase())
+    );
+    const slug =
+      input.slug && !existingSlugs.has(input.slug.toLowerCase())
+        ? input.slug.toLowerCase()
+        : generateUniqueSlug(existingSlugs);
+
+    const now = new Date().toISOString();
+    const normalizedCustom = normalizeCustomization(input.customization);
+    const stylePayload = buildDbStylePayload(normalizedCustom, {
+      priorityTier: input.priorityTier || 'STANDARD',
+      assigned: input.assigned !== false,
+      whatsapp: input.whatsapp,
+      upi: input.upi,
+      redirect: input.redirect,
+    });
+
+    const destinationUrl = buildDestinationUrlForDb(input);
+
+    const { data: insertedRow, error: insertErr } = await supabase
+      .from('qr_codes')
+      .insert({
+        slug,
+        title: input.title,
+        client_name: input.clientName,
+        batch_id: input.batchId || null,
+        mode: input.mode,
+        destination_url: destinationUrl,
+        fallback_url: input.redirect.fallbackUrl || '',
+        status: input.status,
+        qr_style_json: stylePayload,
+        total_scans: 0,
+        created_at: now,
+        updated_at: now,
+      })
+      .select('*')
+      .single();
+
+    if (insertErr || !insertedRow) {
+      throw new Error(formatSupabaseError(insertErr, 'Failed to create QR code'));
+    }
+
+    const createdRow = insertedRow as DbQrCodeRow;
+    let profileRow: DbSmartProfileRow | null = null;
+
+    if (input.mode === 'SMART_PROFILE' || input.profile.fullName.trim()) {
+      const profPayload = buildSmartProfileDbRow(createdRow.id, input.profile);
+      const { data: profData, error: profErr } = await supabase
+        .from('smart_profiles')
+        .upsert(profPayload, { onConflict: 'qr_id' })
+        .select('*')
+        .single();
+      if (profErr) {
+        throw new Error(formatSupabaseError(profErr, 'QR saved, but Smart Profile failed'));
+      }
+      profileRow = (profData as DbSmartProfileRow) || null;
+    }
+
+    return hydrateQrRow(createdRow, profileRow, input.batchName);
+  },
+
+  async updateQR(
+    id: string,
+    patch: Partial<Omit<DynamicQR, 'id' | 'slug' | 'createdAt'>>
+  ): Promise<DynamicQR | null> {
+    const { data: existingData, error: fetchErr } = await supabase
+      .from('qr_codes')
+      .select('*')
+      .eq('id', id)
+      .maybeSingle();
+
+    if (fetchErr) throw new Error(formatSupabaseError(fetchErr, 'Failed to load QR for update'));
+    if (!existingData) return null;
+
+    const existingRow = existingData as DbQrCodeRow;
+    const { data: existingProfData } = await supabase
+      .from('smart_profiles')
+      .select('*')
+      .eq('qr_id', id)
+      .maybeSingle();
+
+    const currentHydrated = hydrateQrRow(
+      existingRow,
+      (existingProfData as DbSmartProfileRow | null) || null
+    );
+
+    const nextMode = patch.mode ?? currentHydrated.mode;
+    const nextProfile = patch.profile ?? currentHydrated.profile;
+    const nextRedirect = patch.redirect ?? currentHydrated.redirect;
+    const nextWhatsapp = patch.whatsapp ?? currentHydrated.whatsapp;
+    const nextUpi = patch.upi ?? currentHydrated.upi;
+    const nextStatus = patch.status ?? currentHydrated.status;
+    const nextTitle = patch.title ?? currentHydrated.title;
+    const nextClientName = patch.clientName ?? currentHydrated.clientName;
+    const nextAssigned = patch.assigned ?? currentHydrated.assigned;
+    const nextPriorityTier = patch.priorityTier ?? currentHydrated.priorityTier ?? 'STANDARD';
+
+    const nextCustomization = patch.customization
+      ? normalizeCustomization(patch.customization)
+      : patch.qr_style_json
+        ? deserializeQrStyleJson(patch.qr_style_json, currentHydrated.customization)
+        : normalizeCustomization(currentHydrated.customization);
+
+    const stylePayload = buildDbStylePayload(nextCustomization, {
+      priorityTier: nextPriorityTier,
+      assigned: nextAssigned,
+      whatsapp: nextWhatsapp,
+      upi: nextUpi,
+      redirect: nextRedirect,
+    });
+
+    const destinationUrl = buildDestinationUrlForDb({
+      mode: nextMode,
+      redirect: nextRedirect,
+      whatsapp: nextWhatsapp,
+      upi: nextUpi,
+      profile: nextProfile,
+    });
+
+    const now = new Date().toISOString();
+    const { data: updatedRow, error: updateErr } = await supabase
+      .from('qr_codes')
+      .update({
+        title: nextTitle,
+        client_name: nextClientName,
+        mode: nextMode,
+        destination_url: destinationUrl,
+        fallback_url: nextRedirect.fallbackUrl || '',
+        status: nextStatus,
+        qr_style_json: stylePayload,
+        updated_at: now,
+      })
+      .eq('id', id)
+      .select('*')
+      .single();
+
+    if (updateErr || !updatedRow) {
+      throw new Error(formatSupabaseError(updateErr, 'Failed to update QR code'));
+    }
+
+    let updatedProfile: DbSmartProfileRow | null =
+      (existingProfData as DbSmartProfileRow | null) || null;
+
+    if (nextMode === 'SMART_PROFILE' || patch.profile || existingProfData) {
+      const profPayload = buildSmartProfileDbRow(id, nextProfile);
+      const { data: profData, error: profErr } = await supabase
+        .from('smart_profiles')
+        .upsert(profPayload, { onConflict: 'qr_id' })
+        .select('*')
+        .single();
+      if (profErr) {
+        throw new Error(formatSupabaseError(profErr, 'Failed to update Smart Profile'));
+      }
+      updatedProfile = (profData as DbSmartProfileRow) || null;
+    }
+
+    return hydrateQrRow(updatedRow as DbQrCodeRow, updatedProfile, currentHydrated.batchName);
+  },
+
+  async duplicateQR(id: string): Promise<DynamicQR | null> {
+    const { data: origRow, error } = await supabase
+      .from('qr_codes')
+      .select('*')
+      .eq('id', id)
+      .maybeSingle();
+
+    if (error) throw new Error(formatSupabaseError(error, 'Failed to duplicate QR'));
+    if (!origRow) return null;
+
+    const { data: profData } = await supabase
+      .from('smart_profiles')
+      .select('*')
+      .eq('qr_id', id)
+      .maybeSingle();
+
+    const original = hydrateQrRow(
+      origRow as DbQrCodeRow,
+      (profData as DbSmartProfileRow | null) || null
+    );
+
+    return this.createQR({
+      title: `${original.title} (Copy)`,
+      clientName: original.clientName,
+      mode: original.mode,
+      status: original.status,
+      priorityTier: original.priorityTier,
+      assigned: true,
+      profile: { ...original.profile },
+      redirect: { ...original.redirect },
+      whatsapp: { ...original.whatsapp },
+      upi: { ...original.upi },
+      customization: normalizeCustomization(original.customization),
+    });
+  },
+
+  async quickAssignQR(
+    id: string,
+    payload: {
+      title: string;
+      clientName: string;
+      mode: QRMode;
+      targetUrl?: string;
+      fullName?: string;
+      designation?: string;
+      company?: string;
+      phone?: string;
+      upiId?: string;
+      payeeName?: string;
+    }
+  ): Promise<DynamicQR | null> {
+    const { data: existingRow, error } = await supabase
+      .from('qr_codes')
+      .select('*')
+      .eq('id', id)
+      .maybeSingle();
+    if (error) throw new Error(formatSupabaseError(error, 'Failed to fetch card for assignment'));
+    if (!existingRow) return null;
+
+    const { data: profData } = await supabase
+      .from('smart_profiles')
+      .select('*')
+      .eq('qr_id', id)
+      .maybeSingle();
+
+    const existing = hydrateQrRow(
+      existingRow as DbQrCodeRow,
+      (profData as DbSmartProfileRow | null) || null
+    );
+
+    const nextProfile = { ...existing.profile };
+    if (payload.mode === 'SMART_PROFILE') {
+      nextProfile.fullName = payload.fullName?.trim() || payload.clientName.trim();
+      nextProfile.designation = payload.designation?.trim() || nextProfile.designation;
+      nextProfile.company = payload.company?.trim() || nextProfile.company || 'TAPZO';
+      nextProfile.phone = payload.phone?.trim() || nextProfile.phone;
+    }
+
+    const nextRedirect = { ...existing.redirect };
+    if (payload.mode === 'REDIRECT_URL' && payload.targetUrl) {
+      const check = validateUrl(payload.targetUrl, ['https:', 'http:'], true);
+      if (check.valid && check.normalized) {
+        nextRedirect.targetUrl = check.normalized;
+      }
+    }
+
+    const nextWa = { ...existing.whatsapp };
+    if (payload.mode === 'WHATSAPP' && payload.phone) {
+      nextWa.phone = payload.phone.trim();
+    }
+
+    const nextUpi = { ...existing.upi };
+    if (payload.mode === 'UPI_PAYMENT') {
+      if (payload.upiId) nextUpi.upiId = payload.upiId.trim();
+      nextUpi.payeeName =
+        payload.payeeName?.trim() || payload.clientName.trim() || nextUpi.payeeName;
+    }
+
+    return this.updateQR(id, {
+      title: payload.title.trim() || `${payload.clientName.trim()} — Card`,
+      clientName: payload.clientName.trim(),
+      mode: payload.mode,
+      assigned: true,
+      status: 'ACTIVE',
+      profile: nextProfile,
+      redirect: nextRedirect,
+      whatsapp: nextWa,
+      upi: nextUpi,
+    });
+  },
+
+  async toggleStatus(id: string): Promise<DynamicQR | null> {
+    const { data: row, error } = await supabase
+      .from('qr_codes')
+      .select('status')
+      .eq('id', id)
+      .maybeSingle();
+    if (error) throw new Error(formatSupabaseError(error, 'Failed to check QR status'));
+    if (!row) return null;
+    const nextStatus: QRStatus = row.status === 'ACTIVE' ? 'PAUSED' : 'ACTIVE';
+    return this.updateQR(id, { status: nextStatus });
+  },
+
+  async deleteQR(id: string): Promise<void> {
+    const { error: scanErr } = await supabase.from('scan_logs').delete().eq('qr_id', id);
+    if (scanErr) throw new Error(formatSupabaseError(scanErr, 'Failed to clean scan logs'));
+
+    const { error: profErr } = await supabase.from('smart_profiles').delete().eq('qr_id', id);
+    if (profErr) throw new Error(formatSupabaseError(profErr, 'Failed to delete smart profile'));
+
+    const { error: qrErr } = await supabase.from('qr_codes').delete().eq('id', id);
+    if (qrErr) throw new Error(formatSupabaseError(qrErr, 'Failed to delete QR code'));
+
+    const existingAlerts = this.getAlerts();
+    writeLocalJson(
+      LOCAL_PREF_KEYS.ALERTS,
+      existingAlerts.filter((a) => a.qrId !== id)
+    );
+  },
+
+  async deleteBatch(batchId: string, deleteQRs = true): Promise<void> {
+    const { data: batchQrs, error: listErr } = await supabase
+      .from('qr_codes')
+      .select('id')
+      .eq('batch_id', batchId);
+    if (listErr) throw new Error(formatSupabaseError(listErr, 'Failed to locate batch QRs'));
+
+    const qrIds = ((batchQrs || []) as Array<{ id: string }>).map((q) => q.id);
+
+    if (deleteQRs && qrIds.length > 0) {
+      const { error: scanErr } = await supabase.from('scan_logs').delete().in('qr_id', qrIds);
+      if (scanErr) throw new Error(formatSupabaseError(scanErr, 'Failed to delete batch scan logs'));
+
+      const { error: profErr } = await supabase.from('smart_profiles').delete().in('qr_id', qrIds);
+      if (profErr) throw new Error(formatSupabaseError(profErr, 'Failed to delete batch profiles'));
+
+      const { error: qrErr } = await supabase.from('qr_codes').delete().in('id', qrIds);
+      if (qrErr) throw new Error(formatSupabaseError(qrErr, 'Failed to delete batch QRs'));
+
+      const qrIdSet = new Set(qrIds);
+      writeLocalJson(
+        LOCAL_PREF_KEYS.ALERTS,
+        this.getAlerts().filter((a) => !qrIdSet.has(a.qrId))
+      );
+    } else if (qrIds.length > 0) {
+      const { error: unlinkErr } = await supabase
+        .from('qr_codes')
+        .update({ batch_id: null })
+        .in('id', qrIds);
+      if (unlinkErr) throw new Error(formatSupabaseError(unlinkErr, 'Failed to unlink batch QRs'));
+    }
+
+    const { error: batchErr } = await supabase.from('qr_batches').delete().eq('id', batchId);
+    if (batchErr) throw new Error(formatSupabaseError(batchErr, 'Failed to delete batch'));
+  },
+
+  async createBulkBatch(params: {
+    batchName: string;
+    count: number;
+    defaultMode: QRMode;
+    customization: QRCustomization;
+  }): Promise<{ batch: QRBatch; createdQrs: DynamicQR[] }> {
+    const count = Math.max(5, Math.min(100, Math.round(params.count)));
+    const safeBatchName = params.batchName.trim() || `Batch — ${new Date().toLocaleDateString()}`;
+
+    const { data: slugRows, error: slugErr } = await supabase.from('qr_codes').select('slug');
+    if (slugErr) throw new Error(formatSupabaseError(slugErr, 'Failed to check existing slugs'));
+
+    const existingSlugs = new Set(
+      ((slugRows || []) as Array<{ slug: string }>).map((r) => r.slug.toLowerCase())
+    );
+
+    const { data: batchRowData, error: batchErr } = await supabase
+      .from('qr_batches')
+      .insert({
+        batch_name: safeBatchName,
+        prefix: 'tpz',
+        quantity: count,
+      })
+      .select('*')
+      .single();
+
+    if (batchErr || !batchRowData) {
+      throw new Error(formatSupabaseError(batchErr, 'Failed to create batch record'));
+    }
+
+    const batchRow = batchRowData as DbBatchRow;
+    const now = new Date().toISOString();
+    const normalizedCustom = normalizeCustomization(params.customization);
+    const stylePayload = buildDbStylePayload(normalizedCustom, {
+      priorityTier: 'STANDARD',
+      assigned: false,
+      redirect: { targetUrl: 'https://tapzo.in', fallbackUrl: '' },
+      whatsapp: { phone: '', message: '' },
+      upi: { upiId: '', payeeName: '', amount: '', note: '' },
+    });
+
+    const rowsToInsert = [];
+    for (let i = 1; i <= count; i++) {
+      const slug = generateUniqueSlug(existingSlugs);
+      existingSlugs.add(slug);
+      rowsToInsert.push({
+        slug,
+        title: `${safeBatchName} — Card #${String(i).padStart(2, '0')}`,
+        client_name: 'Unassigned Card',
+        batch_id: batchRow.id,
+        mode: params.defaultMode,
+        destination_url: params.defaultMode === 'REDIRECT_URL' ? 'https://tapzo.in' : '',
+        fallback_url: '',
+        status: 'ACTIVE' as QRStatus,
+        qr_style_json: stylePayload,
+        total_scans: 0,
+        created_at: now,
+        updated_at: now,
+      });
+    }
+
+    const { data: insertedQrRows, error: bulkErr } = await supabase
+      .from('qr_codes')
+      .insert(rowsToInsert)
+      .select('*');
+
+    if (bulkErr || !insertedQrRows) {
+      // Clean up orphan batch header if bulk QR insert fails
+      await supabase.from('qr_batches').delete().eq('id', batchRow.id);
+      throw new Error(formatSupabaseError(bulkErr, 'Failed to bulk-insert batch QR cards'));
+    }
+
+    const createdQrs = (insertedQrRows as DbQrCodeRow[]).map((row) =>
+      hydrateQrRow(row, null, batchRow.batch_name)
+    );
+
+    const batch: QRBatch = {
+      id: batchRow.id,
+      name: batchRow.batch_name,
+      prefix: batchRow.prefix || 'tpz',
+      count: createdQrs.length,
+      defaultMode: params.defaultMode,
+      createdAt: batchRow.created_at,
+      qrIds: createdQrs.map((q) => q.id),
+    };
+
+    return { batch, createdQrs };
+  },
+
+  async recordScan(
+    slug: string,
+    source: 'Public Link' | 'Simulator' = 'Public Link'
+  ): Promise<DynamicQR | null> {
+    const cleanSlug = slug.trim().toLowerCase();
+    if (!cleanSlug) return null;
+
+    const env = detectClientEnvironment();
+    const osOrBrowser = `${env.os} · ${env.browser}`;
+    const referrer =
+      source === 'Simulator'
+        ? 'TAPZO Simulator'
+        : typeof document !== 'undefined' && document.referrer
+          ? document.referrer
+          : 'Direct Scan';
+    const cityOrRegion = getClientRegionHint();
+
+    const { data: rpcData, error: rpcErr } = await supabase.rpc('record_qr_scan', {
+      p_slug: cleanSlug,
+      p_device_type: env.deviceType,
+      p_os_or_browser: osOrBrowser,
+      p_referrer: referrer,
+      p_city_or_region: cityOrRegion,
+    });
+
+    if (rpcErr) {
+      // Check if QR exists (e.g. paused) before throwing
+      const fallbackQr = await this.getQRBySlug(cleanSlug).catch(() => null);
+      if (fallbackQr && fallbackQr.status !== 'ACTIVE') {
+        return fallbackQr;
+      }
+      throw new Error(formatSupabaseError(rpcErr, 'Scan resolver RPC failed'));
+    }
+
+    const rawRow = Array.isArray(rpcData) ? rpcData[0] : rpcData;
+    const rpcQr = (rawRow && typeof rawRow === 'object' ? rawRow : null) as DbQrCodeRow | null;
+
+    if (!rpcQr || !rpcQr.id) {
+      // Fallback lookup if RPC returned empty (e.g. paused or missing slug)
+      return await this.getQRBySlug(cleanSlug);
+    }
+
+    let profileRow: DbSmartProfileRow | null = null;
+    if (rpcQr.mode === 'SMART_PROFILE') {
+      const { data: profData, error: profErr } = await supabase
+        .from('smart_profiles')
+        .select('*')
+        .eq('qr_id', rpcQr.id)
+        .maybeSingle();
+      if (profErr) {
+        throw new Error(formatSupabaseError(profErr, 'Failed to load Smart Profile'));
+      }
+      profileRow = (profData as DbSmartProfileRow | null) || null;
+    }
+
+    const hydrated = hydrateQrRow(rpcQr, profileRow);
+
+    if (hydrated.status === 'ACTIVE') {
+      const syntheticScan: ScanLog = {
+        id: `rpc_${hydrated.id}_${hydrated.scanCount}_${Date.now()}`,
+        qrId: hydrated.id,
+        slug: hydrated.slug,
+        qrTitle: hydrated.title,
+        mode: hydrated.mode,
+        timestamp: new Date().toISOString(),
+        deviceType: env.deviceType,
+        browser: env.browser,
+        os: env.os,
+        source,
+        referrer,
+        cityOrRegion,
+      };
+      this.evaluateAlertForScan(syntheticScan, hydrated);
+    }
+
+    return hydrated;
+  },
+
+  evaluateAlertForScan(
+    scan: ScanLog,
+    qr: DynamicQR,
+    options?: { allowPush?: boolean }
+  ): AlertEventLog | null {
+    const notif = normalizeNotificationSettings(this.getSettings().notifications);
+    if (!notif.enabled) return null;
+
+    const tier: QRTier =
+      qr.priorityTier === 'FLAGSHIP' || qr.priorityTier === 'HIGH_VALUE'
+        ? qr.priorityTier
+        : 'STANDARD';
+
+    const matchesTier =
+      (tier === 'FLAGSHIP' && notif.triggerOnFlagship) ||
+      (tier === 'HIGH_VALUE' && notif.triggerOnHighValue);
+
+    if (!matchesTier) return null;
+
+    const existingAlerts = readLocalJson<AlertEventLog[]>(LOCAL_PREF_KEYS.ALERTS, []);
+    if (existingAlerts.some((a) => a.scanId === scan.id)) {
+      return null;
+    }
+
+    const deviceSummary = `${scan.deviceType} · ${scan.os} (${scan.browser})`;
+    const channel: AlertEventLog['channel'] = notif.browserPushEnabled
+      ? 'browser_push'
+      : notif.emailAlertEnabled
+        ? 'email_draft'
+        : 'in_app';
+
+    const alert: AlertEventLog = {
+      id: generateId('alert'),
+      scanId: scan.id,
+      qrId: qr.id,
+      slug: qr.slug,
+      qrTitle: qr.title,
+      tier,
+      deviceSummary,
+      channel,
+      recipientEmail: notif.emailAlertEnabled && notif.alertEmail ? notif.alertEmail : undefined,
+      timestamp: scan.timestamp,
+      read: false,
+    };
+
+    writeLocalJson(LOCAL_PREF_KEYS.ALERTS, [alert, ...existingAlerts].slice(0, 200));
+
+    if (options?.allowPush !== false && notif.browserPushEnabled) {
+      dispatchBrowserPushNotification(
+        `TAPZO ${getTierLabel(tier)} QR Scanned`,
+        `${qr.title} (${qr.slug}) was scanned on ${deviceSummary}`,
+        `tapzo-scan-${scan.id}`
+      );
+    }
+
+    return alert;
+  },
+
+  syncAlertsFromScanLogs(scansInput?: ScanLog[], qrsInput?: DynamicQR[]): AlertEventLog[] {
+    const notif = normalizeNotificationSettings(this.getSettings().notifications);
+    if (!notif.enabled || !scansInput || !qrsInput) return this.getAlerts();
+
+    const qrMap = new Map(qrsInput.map((q) => [q.id, q]));
+    const existingAlerts = readLocalJson<AlertEventLog[]>(LOCAL_PREF_KEYS.ALERTS, []);
+    const seenScanIds = new Set(existingAlerts.map((a) => a.scanId));
+
+    const newAlerts: AlertEventLog[] = [];
+    for (const scan of scansInput.slice(0, 50)) {
+      if (seenScanIds.has(scan.id)) continue;
+      const qr = qrMap.get(scan.qrId);
+      if (!qr) continue;
+      const tier: QRTier =
+        qr.priorityTier === 'FLAGSHIP' || qr.priorityTier === 'HIGH_VALUE'
+          ? qr.priorityTier
+          : 'STANDARD';
+      const matchesTier =
+        (tier === 'FLAGSHIP' && notif.triggerOnFlagship) ||
+        (tier === 'HIGH_VALUE' && notif.triggerOnHighValue);
+      if (!matchesTier) continue;
+
+      seenScanIds.add(scan.id);
+      newAlerts.push({
+        id: generateId('alert'),
+        scanId: scan.id,
+        qrId: qr.id,
+        slug: qr.slug,
+        qrTitle: qr.title,
+        tier,
+        deviceSummary: `${scan.deviceType} · ${scan.os} (${scan.browser})`,
+        channel: notif.browserPushEnabled
+          ? 'browser_push'
+          : notif.emailAlertEnabled
+            ? 'email_draft'
+            : 'in_app',
+        recipientEmail:
+          notif.emailAlertEnabled && notif.alertEmail ? notif.alertEmail : undefined,
+        timestamp: scan.timestamp,
+        read: false,
+      });
+    }
+
+    if (newAlerts.length > 0) {
+      const merged = [...newAlerts, ...existingAlerts]
+        .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())
+        .slice(0, 200);
+      writeLocalJson(LOCAL_PREF_KEYS.ALERTS, merged);
+      return merged;
+    }
+
+    return this.getAlerts();
+  },
+
+  triggerTestAlertFromLatestScan(scansInput: ScanLog[], qrsInput: DynamicQR[]): AlertEventLog | null {
+    const qrMap = new Map(qrsInput.map((q) => [q.id, q]));
+    const notif = normalizeNotificationSettings(this.getSettings().notifications);
+
+    const matchingScan = scansInput.find((s) => {
+      const qr = qrMap.get(s.qrId);
+      if (!qr) return false;
+      return qr.priorityTier === 'FLAGSHIP' || qr.priorityTier === 'HIGH_VALUE';
+    });
+
+    const targetQr = matchingScan
+      ? qrMap.get(matchingScan.qrId)
+      : qrsInput.find((q) => q.priorityTier === 'FLAGSHIP' || q.priorityTier === 'HIGH_VALUE') ||
+        qrsInput[0];
+
+    if (!targetQr) return null;
+
+    const tier: QRTier =
+      targetQr.priorityTier === 'FLAGSHIP' || targetQr.priorityTier === 'HIGH_VALUE'
+        ? targetQr.priorityTier
+        : 'FLAGSHIP';
+
+    const deviceSummary = matchingScan
+      ? `${matchingScan.deviceType} · ${matchingScan.os} (${matchingScan.browser})`
+      : 'Mobile · iOS (Safari)';
+
+    const alert: AlertEventLog = {
+      id: generateId('alert'),
+      scanId: matchingScan ? `${matchingScan.id}_test_${Date.now()}` : `test_${Date.now()}`,
+      qrId: targetQr.id,
+      slug: targetQr.slug,
+      qrTitle: targetQr.title,
+      tier,
+      deviceSummary,
+      channel: notif.browserPushEnabled
+        ? 'browser_push'
+        : notif.emailAlertEnabled
+          ? 'email_draft'
+          : 'in_app',
+      recipientEmail:
+        notif.emailAlertEnabled && notif.alertEmail ? notif.alertEmail : undefined,
+      timestamp: matchingScan?.timestamp || new Date().toISOString(),
+      read: false,
+    };
+
+    const existingAlerts = readLocalJson<AlertEventLog[]>(LOCAL_PREF_KEYS.ALERTS, []);
+    writeLocalJson(LOCAL_PREF_KEYS.ALERTS, [alert, ...existingAlerts].slice(0, 200));
+
+    if (notif.browserPushEnabled) {
+      dispatchBrowserPushNotification(
+        `TAPZO ${getTierLabel(tier)} QR Scanned`,
+        `${targetQr.title} (${targetQr.slug}) was scanned on ${deviceSummary}`,
+        alert.id
+      );
+    }
+
+    return alert;
+  },
+
+  async exportFullBackup(): Promise<TapzoBackupPayload> {
+    const data = await this.loadWorkspaceData();
+    return {
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      qrs: data.qrs,
+      scans: data.scans,
+      batches: data.batches,
+      alerts: data.alerts,
+      settings: data.settings,
+    };
+  },
+
+  exportQRsCsv(qrs: DynamicQR[], settings?: AppSettings): string {
+    const activeSettings = settings || this.getSettings();
+    const header = [
+      'Slug',
+      'Resolver URL',
+      'Title',
+      'Client Name',
+      'Mode',
+      'Status',
+      'Assigned',
+      'Batch',
+      'Scans',
+      'Created At',
+    ];
+    const escapeCsv = (val: string | number | boolean) => {
+      const str = String(val ?? '');
+      if (/[",\n]/.test(str)) {
+        return `"${str.replace(/"/g, '""')}"`;
+      }
+      return str;
+    };
+    const rows = qrs.map((q) =>
+      [
+        q.slug,
+        this.getResolverUrl(q.slug, activeSettings),
+        q.title,
+        q.clientName,
+        q.mode,
+        q.status,
+        q.assigned ? 'Yes' : 'No',
+        q.batchName || '',
+        q.scanCount,
+        q.createdAt,
+      ]
+        .map(escapeCsv)
+        .join(',')
+    );
+    return [header.join(','), ...rows].join('\n');
+  },
+
+  exportScanLogsCsv(
+    scans: ScanLog[],
+    qrs: DynamicQR[],
+    settings?: AppSettings
+  ): string {
+    const activeSettings = settings || this.getSettings();
+    const qrById = new Map(qrs.map((q) => [q.id, q]));
+    const header = [
+      'Scan ID',
+      'Timestamp (ISO)',
+      'Local Date & Time',
+      'QR Title',
+      'Client Name',
+      'Slug',
+      'Resolver URL',
+      'Mode',
+      'Priority Tier',
+      'QR Status',
+      'Batch',
+      'Device Type',
+      'OS',
+      'Browser',
+      'Source',
+      'Referrer',
+      'Region / Timezone',
+    ];
+
+    const escapeCsv = (val: string | number | boolean) => {
+      let str = String(val ?? '');
+      if (/^[=+\-@\t\r]/.test(str)) {
+        str = `'${str}`;
+      }
+      if (/[",\r\n]/.test(str)) {
+        return `"${str.replace(/"/g, '""')}"`;
+      }
+      return str;
+    };
+
+    const rows = scans.map((log) => {
+      const owner = qrById.get(log.qrId);
+      const localTime = Number.isNaN(new Date(log.timestamp).getTime())
+        ? log.timestamp
+        : new Date(log.timestamp).toLocaleString();
+      return [
+        log.id,
+        log.timestamp,
+        localTime,
+        owner?.title || log.qrTitle,
+        owner?.clientName || 'Unassigned',
+        log.slug,
+        this.getResolverUrl(log.slug, activeSettings),
+        log.mode,
+        owner?.priorityTier || 'STANDARD',
+        owner?.status || 'ACTIVE',
+        owner?.batchName || '',
+        log.deviceType,
+        log.os,
+        log.browser,
+        log.source,
+        log.referrer || '',
+        log.cityOrRegion || '',
+      ]
+        .map(escapeCsv)
+        .join(',');
+    });
+
+    return [header.join(','), ...rows].join('\n');
+  },
+
+  async importBackup(
+    rawJson: string,
+    mode: 'replace' | 'merge' = 'merge'
+  ): Promise<{ ok: boolean; importedQRs: number; importedScans: number; error?: string }> {
+    try {
+      const parsed = JSON.parse(rawJson) as Partial<TapzoBackupPayload>;
+      if (!parsed || !Array.isArray(parsed.qrs)) {
+        return {
+          ok: false,
+          importedQRs: 0,
+          importedScans: 0,
+          error: 'Invalid TAPZO backup file format.',
+        };
+      }
+
+      const safeUrl = (val: string) => {
+        const check = validateAnySafeProtocolUrl(val || '');
+        return check.valid ? check.normalized : '';
+      };
+
+      const sanitizedQrs: DynamicQR[] = [];
+      for (const item of parsed.qrs) {
+        if (!item || typeof item.slug !== 'string' || !item.slug.trim()) continue;
+        const customization = item.qr_style_json
+          ? deserializeQrStyleJson(item.qr_style_json, item.customization)
+          : normalizeCustomization(item.customization);
+        sanitizedQrs.push({
+          ...item,
+          id: item.id || generateId('qr'),
+          slug: item.slug.trim().toLowerCase(),
+          title: String(item.title || 'Untitled QR'),
+          clientName: String(item.clientName || ''),
+          mode: item.mode || 'SMART_PROFILE',
+          status:
+            item.status === 'PAUSED' || item.status === 'ARCHIVED' ? item.status : 'ACTIVE',
+          assigned: item.assigned !== false,
+          profile: {
+            ...createEmptyProfile(),
+            ...(item.profile || {}),
+            website: safeUrl(item.profile?.website || ''),
+            instagram: safeUrl(item.profile?.instagram || ''),
+            linkedin: safeUrl(item.profile?.linkedin || ''),
+            youtube: safeUrl(item.profile?.youtube || ''),
+            googleMaps: safeUrl(item.profile?.googleMaps || ''),
+          },
+          redirect: {
+            targetUrl: safeUrl(item.redirect?.targetUrl || '') || 'https://tapzo.in',
+            fallbackUrl: safeUrl(item.redirect?.fallbackUrl || ''),
+          },
+          whatsapp: {
+            phone: String(item.whatsapp?.phone || ''),
+            message: String(item.whatsapp?.message || ''),
+          },
+          upi: {
+            upiId: String(item.upi?.upiId || ''),
+            payeeName: String(item.upi?.payeeName || ''),
+            amount: String(item.upi?.amount || ''),
+            note: String(item.upi?.note || ''),
+          },
+          customization,
+          qr_style_json: serializeQrStyleJson(customization),
+          scanCount: Number(item.scanCount) || 0,
+          createdAt: item.createdAt || new Date().toISOString(),
+          updatedAt: item.updatedAt || new Date().toISOString(),
+        });
+      }
+
+      if (mode === 'replace') {
+        const { error: delScans } = await supabase
+          .from('scan_logs')
+          .delete()
+          .neq('id', '00000000-0000-0000-0000-000000000000');
+        if (delScans) throw new Error(formatSupabaseError(delScans, 'Replace failed on scan_logs'));
+
+        const { error: delProf } = await supabase
+          .from('smart_profiles')
+          .delete()
+          .neq('id', '00000000-0000-0000-0000-000000000000');
+        if (delProf) {
+          throw new Error(formatSupabaseError(delProf, 'Replace failed on smart_profiles'));
+        }
+
+        const { error: delQrs } = await supabase
+          .from('qr_codes')
+          .delete()
+          .neq('id', '00000000-0000-0000-0000-000000000000');
+        if (delQrs) throw new Error(formatSupabaseError(delQrs, 'Replace failed on qr_codes'));
+
+        const { error: delBatches } = await supabase
+          .from('qr_batches')
+          .delete()
+          .neq('id', '00000000-0000-0000-0000-000000000000');
+        if (delBatches) {
+          throw new Error(formatSupabaseError(delBatches, 'Replace failed on qr_batches'));
+        }
+      }
+
+      const { data: existingSlugRows, error: slugErr } = await supabase
+        .from('qr_codes')
+        .select('slug');
+      if (slugErr) throw new Error(formatSupabaseError(slugErr, 'Failed checking existing slugs'));
+
+      const existingSlugs = new Set(
+        ((existingSlugRows || []) as Array<{ slug: string }>).map((r) => r.slug.toLowerCase())
+      );
+
+      let importedCount = 0;
+      for (const qr of sanitizedQrs) {
+        if (mode === 'merge' && existingSlugs.has(qr.slug.toLowerCase())) {
+          continue;
+        }
+        await this.createQR({
+          slug: qr.slug,
+          title: qr.title,
+          clientName: qr.clientName,
+          mode: qr.mode,
+          status: qr.status,
+          priorityTier: qr.priorityTier,
+          assigned: qr.assigned,
+          profile: qr.profile,
+          redirect: qr.redirect,
+          whatsapp: qr.whatsapp,
+          upi: qr.upi,
+          customization: qr.customization,
+        });
+        existingSlugs.add(qr.slug.toLowerCase());
+        importedCount++;
+      }
+
+      if (mode === 'replace' && parsed.settings) {
+        const check = validateCustomBaseDomain(parsed.settings.customBaseDomain || '');
+        this.saveSettings({
+          customBaseDomain: check.valid ? check.normalized : '',
+          organizationName: parsed.settings.organizationName || 'TAPZO',
+          notifications: normalizeNotificationSettings(parsed.settings.notifications),
+        });
+      }
+
+      return {
+        ok: true,
+        importedQRs: importedCount,
+        importedScans: 0,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        importedQRs: 0,
+        importedScans: 0,
+        error: formatSupabaseError(err, 'Backup restore failed'),
+      };
+    }
+  },
+
+  async seedSampleCards(): Promise<number> {
+    const { data: slugRows, error: slugErr } = await supabase.from('qr_codes').select('slug');
+    if (slugErr) throw new Error(formatSupabaseError(slugErr, 'Failed checking existing QRs'));
+
+    const existingSlugs = new Set(
+      ((slugRows || []) as Array<{ slug: string }>).map((r) => r.slug.toLowerCase())
+    );
+
+    const samples: Array<
+      Omit<DynamicQR, 'id' | 'slug' | 'scanCount' | 'createdAt' | 'updatedAt'> & { slug: string }
+    > = [
+      {
+        slug: 'tpz-8k4m2x',
+        title: 'Aarav Mehta — Founder Metal NFC Card',
+        clientName: 'Aarav Mehta',
+        mode: 'SMART_PROFILE',
+        status: 'ACTIVE',
+        priorityTier: 'FLAGSHIP',
+        assigned: true,
+        profile: {
+          fullName: 'Aarav Mehta',
+          designation: 'Founder & Chief Architect',
+          company: 'TAPZO',
+          bio: 'Building enterprise smart NFC & dynamic QR identity infrastructure for modern teams.',
+          avatarUrl: '/src/assets/images/avatar_aarav_mehta_1795857790208.jpg',
+          phone: '+91 98201 44510',
+          whatsapp: '+91 98201 44510',
+          email: 'aarav@tapzo.in',
+          website: 'https://tapzo.in',
+          upiId: 'aarav.tapzo@okaxis',
+          instagram: 'https://instagram.com/tapzo.hq',
+          linkedin: 'https://linkedin.com/company/tapzo',
+          youtube: 'https://youtube.com/@tapzo',
+          googleMaps: 'https://maps.google.com/?q=Bandra+Kurla+Complex+Mumbai',
+          cardTheme: 'obsidian',
+          saveContactVcfEnabled: true,
+        },
+        redirect: { targetUrl: 'https://tapzo.in', fallbackUrl: '' },
+        whatsapp: { phone: '+91 98201 44510', message: 'Hi Aarav, connecting via your TAPZO card!' },
+        upi: { upiId: 'aarav.tapzo@okaxis', payeeName: 'Aarav Mehta', amount: '', note: 'TAPZO' },
+        customization: normalizeCustomization({
+          ...DEFAULT_CUSTOMIZATION,
+          themeMode: 'brand_gradient',
+          gradientType: 'linear',
+          fgColor: '#0B0F17',
+          secondaryColor: '#1D4ED8',
+          eyeColor: '#0B0F17',
+          moduleShape: 'rounded',
+          eyeShape: 'rounded',
+        }),
+      },
+      {
+        slug: 'tpz-4r9v1p',
+        title: 'Ananya Rao — Enterprise Partnerships Card',
+        clientName: 'Ananya Rao',
+        mode: 'SMART_PROFILE',
+        status: 'ACTIVE',
+        priorityTier: 'HIGH_VALUE',
+        assigned: true,
+        profile: {
+          fullName: 'Ananya Rao',
+          designation: 'Head of Enterprise Partnerships',
+          company: 'TAPZO',
+          bio: 'Helping B2B sales teams deploy centrally managed smart business cards at scale.',
+          avatarUrl: '/src/assets/images/avatar_ananya_rao_1795857789905.jpg',
+          phone: '+91 98450 88219',
+          whatsapp: '+91 98450 88219',
+          email: 'ananya@tapzo.in',
+          website: 'https://tapzo.in/enterprise',
+          upiId: 'ananya.tapzo@icici',
+          instagram: '',
+          linkedin: 'https://linkedin.com/in/ananyarao',
+          youtube: '',
+          googleMaps: 'https://maps.google.com/?q=Indiranagar+Bengaluru',
+          cardTheme: 'indigo',
+          saveContactVcfEnabled: true,
+        },
+        redirect: { targetUrl: 'https://tapzo.in/enterprise', fallbackUrl: '' },
+        whatsapp: { phone: '+91 98450 88219', message: 'Hi Ananya, interested in TAPZO Enterprise.' },
+        upi: { upiId: 'ananya.tapzo@icici', payeeName: 'Ananya Rao', amount: '', note: '' },
+        customization: normalizeCustomization({
+          ...DEFAULT_CUSTOMIZATION,
+          fgColor: '#1E3A8A',
+        }),
+      },
+      {
+        slug: 'tpz-7n2q5w',
+        title: 'TAPZO Instant WhatsApp Concierge',
+        clientName: 'TAPZO Sales Desk',
+        mode: 'WHATSAPP',
+        status: 'ACTIVE',
+        priorityTier: 'STANDARD',
+        assigned: true,
+        profile: createEmptyProfile(),
+        redirect: { targetUrl: 'https://tapzo.in/order', fallbackUrl: '' },
+        whatsapp: {
+          phone: '+91 98200 11223',
+          message: 'Hi TAPZO team, I would like to order custom NFC & Dynamic QR business cards.',
+        },
+        upi: { upiId: 'orders@tapzo', payeeName: 'TAPZO Technologies', amount: '', note: '' },
+        customization: normalizeCustomization({
+          ...DEFAULT_CUSTOMIZATION,
+          fgColor: '#065F46',
+        }),
+      },
+    ];
+
+    let created = 0;
+    for (const sample of samples) {
+      if (existingSlugs.has(sample.slug.toLowerCase())) continue;
+      await this.createQR(sample);
+      created++;
+    }
+    return created;
+  },
+};
