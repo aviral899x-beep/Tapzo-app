@@ -16,7 +16,7 @@ import {
   Smartphone,
   X,
 } from 'lucide-react';
-import { PhoneSimulatorModal } from './components/PhoneSimulatorModal';
+import { PhoneSimulatorModal } from './PhoneSimulatorModal';
 import { qrService } from './qrService';
 import { checkSupabaseConnection, SupabaseHealthStatus } from './supabaseClient';
 import {
