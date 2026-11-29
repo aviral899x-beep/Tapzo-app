@@ -1,9 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AlertCircle, ExternalLink, Loader2 } from 'lucide-react';
-import { SmartCardRenderer } from '../components/SmartCardRenderer';
-import { qrService } from '../services/qrService';
-import { DynamicQR } from '../types/qr';
-import { buildWhatsAppUrl, validateUrl } from '../utils/validation';
+import { SmartCardRenderer } from './SmartCardRenderer';
+import { qrService } from './qrService';
+import { DynamicQR } from './types/qr';
+import { buildWhatsAppUrl, validateUrl } from './validation';
 
 interface PublicScanViewProps {
   slug: string;
