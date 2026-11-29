@@ -1,19 +1,17 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AlertCircle, ArrowLeft, ExternalLink, Loader2 } from 'lucide-react';
-import { SmartCardRenderer } from './SmartCardRenderer';
-import { qrService } from './qrService';
+import { AlertCircle, ExternalLink, Loader2 } from 'lucide-react';
+import { SmartCardRenderer } from '../components/SmartCardRenderer';
+import { qrService } from '../services/qrService';
 import { DynamicQR } from '../types/qr';
-import { buildWhatsAppUrl, validateUrl } from './validation';
+import { buildWhatsAppUrl, validateUrl } from '../utils/validation';
 
 interface PublicScanViewProps {
   slug: string;
-  onBackToDashboard: () => void;
   onScanRecorded: () => void;
 }
 
 export const PublicScanView: React.FC<PublicScanViewProps> = ({
   slug,
-  onBackToDashboard,
   onScanRecorded,
 }) => {
   const [qr, setQr] = useState<DynamicQR | null>(null);
@@ -96,17 +94,6 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
 
   return (
     <div className="min-h-screen bg-[#060911] flex flex-col">
-      <div className="px-4 py-3 bg-[#0B0F19] border-b border-slate-800 flex items-center justify-between">
-        <button
-          type="button"
-          onClick={onBackToDashboard}
-          className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-300 hover:text-white cursor-pointer"
-        >
-          <ArrowLeft className="w-3.5 h-3.5" />
-          TAPZO Console
-        </button>
-        <span className="font-mono text-xs text-[#60A5FA]">/q/{slug}</span>
-      </div>
 
       {errorMsg && (
         <div className="bg-rose-500/15 border-b border-rose-500/30 text-rose-200 px-4 py-2.5 text-xs flex items-center justify-center gap-2">
@@ -132,18 +119,14 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
         </div>
       )}
 
-      <div className="flex-1 flex flex-col">
+      <div className="flex-1 flex flex-col [&>*]:flex-1">
         {loading ? (
           <div className="flex-1 flex flex-col items-center justify-center p-8 gap-3">
             <Loader2 className="w-8 h-8 text-[#60A5FA] animate-spin" />
             <p className="text-xs text-slate-400 font-mono">Resolving /q/{slug}...</p>
           </div>
         ) : (
-          <SmartCardRenderer
-            qr={qr}
-            slug={slug}
-            onBackToDashboard={onBackToDashboard}
-          />
+          <SmartCardRenderer qr={qr} slug={slug} />
         )}
       </div>
 

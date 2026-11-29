@@ -17,20 +17,20 @@ import {
   Sparkles,
   Upload,
 } from 'lucide-react';
-import { ConfirmModal } from './ConfirmModal';
+import { ConfirmModal } from '../components/ConfirmModal';
 import {
   DEFAULT_NOTIFICATION_SETTINGS,
   normalizeNotificationSettings,
   qrService,
-} from './qrService';
-import { SUPABASE_URL, SupabaseHealthStatus } from './supabaseClient';
-import { AlertEventLog, AppSettings, DynamicQR, NotificationSettings } from './types/qr';
+} from '../services/qrService';
+import { SUPABASE_URL, SupabaseHealthStatus } from '../services/supabaseClient';
+import { AlertEventLog, AppSettings, DynamicQR, NotificationSettings } from '../types/qr';
 import {
   BrowserPushPermission,
   getBrowserPushPermission,
   requestBrowserPushPermission,
-} from './notifications';
-import { isValidEmail, validateCustomBaseDomain } from './validation';
+} from '../utils/notifications';
+import { isValidEmail, validateCustomBaseDomain } from '../utils/validation';
 
 interface SettingsViewProps {
   settings: AppSettings;

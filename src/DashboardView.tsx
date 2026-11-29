@@ -18,12 +18,12 @@ import {
   Trash2,
   UserCheck,
 } from 'lucide-react';
-import { ConfirmModal } from './ConfirmModal';
-import { QRCodeGraphic } from './QRCodeGraphic';
-import { QuickAssignModal } from './QuickAssignModal';
-import { qrService } from './qrService';
-import { AppSettings, DynamicQR, QRMode, QRStatus, ScanLog } from './types/qr';
-import { downloadQRPng, downloadQRSvg } from './qrExport';
+import { ConfirmModal } from '../components/ConfirmModal';
+import { QRCodeGraphic } from '../components/QRCodeGraphic';
+import { QuickAssignModal } from '../components/QuickAssignModal';
+import { qrService } from '../services/qrService';
+import { AppSettings, DynamicQR, QRMode, QRStatus, ScanLog } from '../types/qr';
+import { downloadQRPng, downloadQRSvg } from '../utils/qrExport';
 
 interface DashboardViewProps {
   qrs: DynamicQR[];

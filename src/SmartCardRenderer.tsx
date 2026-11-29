@@ -19,7 +19,7 @@ import {
   Wallet,
   Youtube,
 } from 'lucide-react';
-import { CardTheme, DynamicQR } from './types/qr';
+import { CardTheme, DynamicQR } from '../types/qr';
 import {
   buildMailtoUrl,
   buildTelUrl,
@@ -28,13 +28,12 @@ import {
   downloadVCard,
   isSafeImageSrc,
   validateUrl,
-} from './validation';
+} from '../utils/validation';
 
 interface SmartCardRendererProps {
   qr: DynamicQR | null | undefined;
   slug: string;
   isPreviewMode?: boolean;
-  onBackToDashboard?: () => void;
 }
 
 const THEME_CONFIG: Record<
@@ -81,7 +80,6 @@ export const SmartCardRenderer: React.FC<SmartCardRendererProps> = ({
   qr,
   slug,
   isPreviewMode = false,
-  onBackToDashboard,
 }) => {
   const [imgError, setImgError] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -106,15 +104,6 @@ export const SmartCardRenderer: React.FC<SmartCardRendererProps> = ({
             No dynamic TAPZO card is registered for slug{' '}
             <span className="font-mono text-[#60A5FA] font-medium">{slug}</span>.
           </p>
-          {onBackToDashboard && (
-            <button
-              type="button"
-              onClick={onBackToDashboard}
-              className="mt-6 px-4 py-2.5 text-sm font-medium rounded-lg bg-[#2563EB] text-white hover:bg-[#1D4ED8] transition-colors cursor-pointer"
-            >
-              Return to TAPZO Console
-            </button>
-          )}
         </div>
       </div>
     );
@@ -144,15 +133,6 @@ export const SmartCardRenderer: React.FC<SmartCardRendererProps> = ({
             <span className="font-mono text-amber-300">{qr.slug}</span>. Please check back later or
             contact the issuer directly.
           </p>
-          {onBackToDashboard && (
-            <button
-              type="button"
-              onClick={onBackToDashboard}
-              className="mt-6 px-4 py-2.5 text-sm font-medium rounded-lg bg-[#2563EB] text-white hover:bg-[#1D4ED8] transition-colors cursor-pointer"
-            >
-              Back to Dashboard
-            </button>
-          )}
         </div>
       </div>
     );
@@ -631,16 +611,6 @@ export const SmartCardRenderer: React.FC<SmartCardRendererProps> = ({
           </div>
         </div>
       </div>
-
-      {onBackToDashboard && !isPreviewMode && (
-        <button
-          type="button"
-          onClick={onBackToDashboard}
-          className="mt-5 text-xs font-medium text-slate-400 hover:text-white underline underline-offset-4 cursor-pointer"
-        >
-          Back to TAPZO Dashboard
-        </button>
-      )}
     </div>
   );
 };
