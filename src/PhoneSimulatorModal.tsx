@@ -1,6 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import { ExternalLink, RefreshCw, Smartphone, X } from 'lucide-react';
-import { DynamicQR } from '../types/qr';
+import { DynamicQR } from './types/qr';
 import { SmartCardRenderer } from './SmartCardRenderer';
 
 interface PhoneSimulatorModalProps {
