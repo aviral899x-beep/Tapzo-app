@@ -28,7 +28,7 @@ import {
   buildAlertMailtoHref,
   getTierLabel,
   requestBrowserPushPermission,
-} from '../utils/notifications';
+} from './notifications';
 
 interface AnalyticsViewProps {
   qrs: DynamicQR[];
