@@ -16,9 +16,9 @@ import {
   Smartphone,
   X,
 } from 'lucide-react';
-import { PhoneSimulatorModal } from './components/PhoneSimulatorModal';
-import { qrService } from './services/qrService';
-import { checkSupabaseConnection, SupabaseHealthStatus } from './services/supabaseClient';
+import { PhoneSimulatorModal } from './PhoneSimulatorModal';
+import { qrService } from './qrService';
+import { checkSupabaseConnection, SupabaseHealthStatus } from './supabaseClient';
 import {
   AlertEventLog,
   AppRoute,
@@ -30,14 +30,14 @@ import {
   QRMode,
   ScanLog,
 } from './types/qr';
-import { buildAlertMailtoHref, getTierLabel } from './utils/notifications';
-import { AnalyticsView } from './views/AnalyticsView';
-import { BulkBatchView } from './views/BulkBatchView';
-import { DashboardView } from './views/DashboardView';
-import { PrintStudioView } from './views/PrintStudioView';
-import { PublicScanView } from './views/PublicScanView';
-import { QRStudioView } from './views/QRStudioView';
-import { SettingsView } from './views/SettingsView';
+import { buildAlertMailtoHref, getTierLabel } from './notifications';
+import { AnalyticsView } from './AnalyticsView';
+import { BulkBatchView } from './BulkBatchView';
+import { DashboardView } from './DashboardView';
+import { PrintStudioView } from './PrintStudioView';
+import { PublicScanView } from './PublicScanView';
+import { QRStudioView } from './QRStudioView';
+import { SettingsView } from './SettingsView';
 
 function parseRouteFromLocation(): AppRoute {
   const path = window.location.pathname;
