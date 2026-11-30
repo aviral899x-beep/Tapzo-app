@@ -17,8 +17,8 @@ import {
   TapzoBackupPayload,
   UpiData,
   WhatsAppData,
-} from '../types/qr';
-import { dispatchBrowserPushNotification, getTierLabel } from '../utils/notifications';
+} from './types/qr';
+import { dispatchBrowserPushNotification, getTierLabel } from './notifications';
 import {
   buildUpiUrl,
   buildWhatsAppUrl,
@@ -29,7 +29,7 @@ import {
   validateAnySafeProtocolUrl,
   validateCustomBaseDomain,
   validateUrl,
-} from '../utils/validation';
+} from './validation';
 import { supabase } from './supabaseClient';
 
 const LOCAL_PREF_KEYS = {
