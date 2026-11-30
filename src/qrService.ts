@@ -5,6 +5,7 @@ import {
   DynamicQR,
   FullQRThemeConfig,
   NotificationSettings,
+  PublicClaimPayload,
   QRBatch,
   QRCustomization,
   QRMode,
@@ -16,16 +17,19 @@ import {
   TapzoBackupPayload,
   UpiData,
   WhatsAppData,
-} from './types/qr';
-import { dispatchBrowserPushNotification, getTierLabel } from './notifications';
+} from '../types/qr';
+import { dispatchBrowserPushNotification, getTierLabel } from '../utils/notifications';
 import {
   buildUpiUrl,
   buildWhatsAppUrl,
+  isSafeImageSrc,
   isValidEmail,
+  isValidPhone,
+  isValidUpiId,
   validateAnySafeProtocolUrl,
   validateCustomBaseDomain,
   validateUrl,
-} from './validation';
+} from '../utils/validation';
 import { supabase } from './supabaseClient';
 
 const LOCAL_PREF_KEYS = {
@@ -91,6 +95,8 @@ interface DbScanLogRow {
 interface TapzoStyleMeta {
   priorityTier?: QRTier;
   assigned?: boolean;
+  isClaimed?: boolean;
+  claimedAt?: string;
   whatsapp?: WhatsAppData;
   upi?: UpiData;
   redirect?: RedirectData;
@@ -357,7 +363,7 @@ function parseDestinationFallback(
   fallbackUrl: string
 ): { redirect: RedirectData; whatsapp: WhatsAppData; upi: UpiData } {
   const redirect: RedirectData = {
-    targetUrl: destinationUrl || 'https://tapzo.in',
+    targetUrl: destinationUrl || '',
     fallbackUrl: fallbackUrl || '',
   };
   let whatsapp: WhatsAppData = { phone: '', message: '' };
@@ -405,7 +411,7 @@ function buildDestinationUrlForDb(qr: {
 }): string {
   switch (qr.mode) {
     case 'REDIRECT_URL':
-      return qr.redirect.targetUrl || 'https://tapzo.in';
+      return qr.redirect.targetUrl || '';
     case 'WHATSAPP':
       return buildWhatsAppUrl(qr.whatsapp.phone, qr.whatsapp.message) || '';
     case 'UPI_PAYMENT':
@@ -498,13 +504,55 @@ function hydrateQrRow(
   );
 
   const profile = hydrateSmartProfileRow(profileRow);
+  const rawRedirectTarget =
+    row.mode === 'REDIRECT_URL'
+      ? row.destination_url || meta?.redirect?.targetUrl || ''
+      : meta?.redirect?.targetUrl || parsedFallback.redirect.targetUrl || '';
+
+  const priorityTier: QRTier =
+    meta?.priorityTier === 'FLAGSHIP' || meta?.priorityTier === 'HIGH_VALUE'
+      ? meta.priorityTier
+      : 'STANDARD';
+
+  const clientNameTrimmed = (row.client_name || '').trim();
+  const titleTrimmed = (row.title || '').trim();
+  const profileNameTrimmed = profile.fullName.trim();
+
+  const isUnassignedLabel =
+    /^unassigned(\s+card)?$/i.test(clientNameTrimmed) ||
+    /^unassigned(\s+card)?$/i.test(titleTrimmed) ||
+    /^unassigned(\s+card)?$/i.test(profileNameTrimmed);
+
+  const assigned =
+    meta?.assigned !== undefined
+      ? Boolean(meta.assigned) && !isUnassignedLabel
+      : Boolean(clientNameTrimmed && !isUnassignedLabel);
+
+  const explicitClaimed =
+    meta?.isClaimed !== undefined
+      ? Boolean(meta.isClaimed)
+      : styleObj?.is_claimed !== undefined
+        ? Boolean(styleObj.is_claimed)
+        : undefined;
+
+  const isLegacyDefaultTapzoUrl = /^https?:\/\/(www\.)?tapzo\.in\/?$/i.test(
+    rawRedirectTarget.trim()
+  );
+  const isUnassignedOrUnclaimedByFlag =
+    !assigned || isUnassignedLabel || explicitClaimed === false;
+
+  const cleanRedirectTarget =
+    isUnassignedOrUnclaimedByFlag && isLegacyDefaultTapzoUrl ? '' : rawRedirectTarget;
+
   const redirect: RedirectData = {
-    targetUrl:
-      row.mode === 'REDIRECT_URL'
-        ? row.destination_url || meta?.redirect?.targetUrl || 'https://tapzo.in'
-        : meta?.redirect?.targetUrl || parsedFallback.redirect.targetUrl || 'https://tapzo.in',
-    fallbackUrl: row.fallback_url ?? meta?.redirect?.fallbackUrl ?? '',
+    targetUrl: cleanRedirectTarget,
+    fallbackUrl:
+      isUnassignedOrUnclaimedByFlag &&
+      /^https?:\/\/(www\.)?tapzo\.in\/?$/i.test((row.fallback_url || '').trim())
+        ? ''
+        : row.fallback_url ?? meta?.redirect?.fallbackUrl ?? '',
   };
+
   const whatsapp: WhatsAppData =
     meta?.whatsapp ||
     (parsedFallback.whatsapp.phone
@@ -516,15 +564,43 @@ function hydrateQrRow(
       ? parsedFallback.upi
       : { upiId: profile.upiId || '', payeeName: profile.fullName || '', amount: '', note: '' });
 
-  const priorityTier: QRTier =
-    meta?.priorityTier === 'FLAGSHIP' || meta?.priorityTier === 'HIGH_VALUE'
-      ? meta.priorityTier
-      : 'STANDARD';
+  const hasAnyDestination = (() => {
+    switch (row.mode) {
+      case 'REDIRECT_URL':
+        return Boolean(redirect.targetUrl.trim());
+      case 'SMART_PROFILE': {
+        const cleanWebsite =
+          isUnassignedOrUnclaimedByFlag &&
+          /^https?:\/\/(www\.)?tapzo\.in\/?$/i.test(profile.website.trim())
+            ? ''
+            : profile.website.trim();
+        const cleanDest =
+          isUnassignedOrUnclaimedByFlag &&
+          /^https?:\/\/(www\.)?tapzo\.in\/?$/i.test((row.destination_url || '').trim())
+            ? ''
+            : (row.destination_url || '').trim();
+        const hasValidName =
+          Boolean(profileNameTrimmed) && !/^unassigned(\s+card)?$/i.test(profileNameTrimmed);
+        return Boolean(
+          hasValidName ||
+            profile.phone.trim() ||
+            profile.email.trim() ||
+            profile.upiId.trim() ||
+            cleanWebsite ||
+            cleanDest
+        );
+      }
+      case 'WHATSAPP':
+        return Boolean(whatsapp.phone.trim());
+      case 'UPI_PAYMENT':
+        return Boolean(upi.upiId.trim());
+      default:
+        return Boolean((row.destination_url || '').trim());
+    }
+  })();
 
-  const assigned =
-    meta?.assigned !== undefined
-      ? Boolean(meta.assigned)
-      : Boolean(row.client_name && row.client_name !== 'Unassigned Card');
+  const isClaimed =
+    isUnassignedOrUnclaimedByFlag ? false : hasAnyDestination;
 
   const status: QRStatus =
     row.status === 'PAUSED' || row.status === 'ARCHIVED' ? row.status : 'ACTIVE';
@@ -537,7 +613,9 @@ function hydrateQrRow(
     mode: row.mode || 'SMART_PROFILE',
     status,
     priorityTier,
-    assigned,
+    assigned: isClaimed ? assigned : false,
+    isClaimed,
+    claimedAt: meta?.claimedAt,
     batchId: row.batch_id || undefined,
     batchName,
     profile,
@@ -550,6 +628,47 @@ function hydrateQrRow(
     createdAt: row.created_at || new Date().toISOString(),
     updatedAt: row.updated_at || row.created_at || new Date().toISOString(),
   };
+}
+
+export function isQrUnclaimedOrUnassigned(qr: DynamicQR | null | undefined): boolean {
+  if (!qr || qr.status === 'PAUSED' || qr.status === 'ARCHIVED') return false;
+  if (qr.isClaimed === false || qr.assigned === false) return true;
+
+  const clientTrimmed = (qr.clientName || '').trim();
+  const titleTrimmed = (qr.title || '').trim();
+  if (
+    /^unassigned(\s+card)?$/i.test(clientTrimmed) ||
+    /^unassigned(\s+card)?$/i.test(titleTrimmed)
+  ) {
+    return true;
+  }
+
+  switch (qr.mode) {
+    case 'REDIRECT_URL':
+      return !qr.redirect.targetUrl.trim();
+    case 'SMART_PROFILE': {
+      const p = qr.profile;
+      const nameTrimmed = p.fullName.trim();
+      const hasValidName =
+        Boolean(nameTrimmed) && !/^unassigned(\s+card)?$/i.test(nameTrimmed);
+      const hasNonDefaultWebsite =
+        Boolean(p.website.trim()) &&
+        !/^https?:\/\/(www\.)?tapzo\.in\/?$/i.test(p.website.trim());
+      return !Boolean(
+        hasValidName ||
+          p.phone.trim() ||
+          p.email.trim() ||
+          p.upiId.trim() ||
+          hasNonDefaultWebsite
+      );
+    }
+    case 'WHATSAPP':
+      return !qr.whatsapp.phone.trim();
+    case 'UPI_PAYMENT':
+      return !qr.upi.upiId.trim();
+    default:
+      return false;
+  }
 }
 
 function hydrateScanLogRow(
@@ -911,27 +1030,72 @@ export const qrService = {
         : generateUniqueSlug(existingSlugs);
 
     const now = new Date().toISOString();
+    const rawDestinationUrl = buildDestinationUrlForDb(input);
+    const hasDestination = (() => {
+      switch (input.mode) {
+        case 'REDIRECT_URL':
+          return Boolean(input.redirect.targetUrl.trim());
+        case 'SMART_PROFILE':
+          return Boolean(
+            (input.profile.fullName.trim() &&
+              !/^unassigned(\s+card)?$/i.test(input.profile.fullName.trim())) ||
+              input.profile.phone.trim() ||
+              input.profile.email.trim() ||
+              input.profile.upiId.trim() ||
+              input.profile.website.trim()
+          );
+        case 'WHATSAPP':
+          return Boolean(input.whatsapp.phone.trim());
+        case 'UPI_PAYMENT':
+          return Boolean(input.upi.upiId.trim());
+        default:
+          return Boolean(rawDestinationUrl.trim());
+      }
+    })();
+
+    const isClaimed =
+      input.isClaimed === false || input.assigned === false ? false : hasDestination;
+    const assigned = isClaimed;
+    const destinationUrl = isClaimed ? rawDestinationUrl : '';
+    const effectiveRedirect: RedirectData = isClaimed
+      ? input.redirect
+      : { targetUrl: '', fallbackUrl: '' };
+    const effectiveWhatsapp: WhatsAppData = isClaimed
+      ? input.whatsapp
+      : { phone: '', message: '' };
+    const effectiveUpi: UpiData = isClaimed
+      ? input.upi
+      : { upiId: '', payeeName: '', amount: '', note: '' };
+    const effectiveProfile: SmartProfileData = isClaimed
+      ? input.profile
+      : {
+          ...createEmptyProfile(),
+          company: '',
+          cardTheme: input.profile.cardTheme || 'obsidian',
+          saveContactVcfEnabled: input.profile.saveContactVcfEnabled !== false,
+        };
+
     const normalizedCustom = normalizeCustomization(input.customization);
     const stylePayload = buildDbStylePayload(normalizedCustom, {
       priorityTier: input.priorityTier || 'STANDARD',
-      assigned: input.assigned !== false,
-      whatsapp: input.whatsapp,
-      upi: input.upi,
-      redirect: input.redirect,
+      assigned,
+      isClaimed,
+      claimedAt: isClaimed ? input.claimedAt || now : undefined,
+      whatsapp: effectiveWhatsapp,
+      upi: effectiveUpi,
+      redirect: effectiveRedirect,
     });
-
-    const destinationUrl = buildDestinationUrlForDb(input);
 
     const { data: insertedRow, error: insertErr } = await supabase
       .from('qr_codes')
       .insert({
         slug,
         title: input.title,
-        client_name: input.clientName,
+        client_name: isClaimed ? input.clientName : input.clientName.trim() || 'Unassigned Card',
         batch_id: input.batchId || null,
         mode: input.mode,
         destination_url: destinationUrl,
-        fallback_url: input.redirect.fallbackUrl || '',
+        fallback_url: isClaimed ? input.redirect.fallbackUrl || '' : '',
         status: input.status,
         qr_style_json: stylePayload,
         total_scans: 0,
@@ -948,8 +1112,8 @@ export const qrService = {
     const createdRow = insertedRow as DbQrCodeRow;
     let profileRow: DbSmartProfileRow | null = null;
 
-    if (input.mode === 'SMART_PROFILE' || input.profile.fullName.trim()) {
-      const profPayload = buildSmartProfileDbRow(createdRow.id, input.profile);
+    if (input.mode === 'SMART_PROFILE' || (isClaimed && effectiveProfile.fullName.trim())) {
+      const profPayload = buildSmartProfileDbRow(createdRow.id, effectiveProfile);
       const { data: profData, error: profErr } = await supabase
         .from('smart_profiles')
         .upsert(profPayload, { onConflict: 'qr_id' })
@@ -1000,20 +1164,6 @@ export const qrService = {
     const nextAssigned = patch.assigned ?? currentHydrated.assigned;
     const nextPriorityTier = patch.priorityTier ?? currentHydrated.priorityTier ?? 'STANDARD';
 
-    const nextCustomization = patch.customization
-      ? normalizeCustomization(patch.customization)
-      : patch.qr_style_json
-        ? deserializeQrStyleJson(patch.qr_style_json, currentHydrated.customization)
-        : normalizeCustomization(currentHydrated.customization);
-
-    const stylePayload = buildDbStylePayload(nextCustomization, {
-      priorityTier: nextPriorityTier,
-      assigned: nextAssigned,
-      whatsapp: nextWhatsapp,
-      upi: nextUpi,
-      redirect: nextRedirect,
-    });
-
     const destinationUrl = buildDestinationUrlForDb({
       mode: nextMode,
       redirect: nextRedirect,
@@ -1022,15 +1172,55 @@ export const qrService = {
       profile: nextProfile,
     });
 
+    const hasDestination =
+      Boolean(destinationUrl.trim()) ||
+      (nextMode === 'SMART_PROFILE' &&
+        Boolean(
+          nextProfile.fullName.trim() ||
+            nextProfile.phone.trim() ||
+            nextProfile.email.trim() ||
+            nextProfile.website.trim()
+        ));
+
+    const nextIsClaimed =
+      patch.isClaimed === false
+        ? false
+        : patch.isClaimed === true
+          ? hasDestination
+          : Boolean(currentHydrated.isClaimed) && hasDestination;
+
+    const effectiveAssigned = nextIsClaimed ? Boolean(nextAssigned) : false;
+    const effectiveDestinationUrl = nextIsClaimed ? destinationUrl : '';
+    const effectiveFallbackUrl = nextIsClaimed ? nextRedirect.fallbackUrl || '' : '';
+    const effectiveClientName = nextIsClaimed
+      ? nextClientName
+      : nextClientName.trim() || 'Unassigned Card';
+
+    const nextCustomization = patch.customization
+      ? normalizeCustomization(patch.customization)
+      : patch.qr_style_json
+        ? deserializeQrStyleJson(patch.qr_style_json, currentHydrated.customization)
+        : normalizeCustomization(currentHydrated.customization);
+
     const now = new Date().toISOString();
+    const stylePayload = buildDbStylePayload(nextCustomization, {
+      priorityTier: nextPriorityTier,
+      assigned: effectiveAssigned,
+      isClaimed: nextIsClaimed,
+      claimedAt: nextIsClaimed ? patch.claimedAt || currentHydrated.claimedAt || now : undefined,
+      whatsapp: nextIsClaimed ? nextWhatsapp : { phone: '', message: '' },
+      upi: nextIsClaimed ? nextUpi : { upiId: '', payeeName: '', amount: '', note: '' },
+      redirect: nextIsClaimed ? nextRedirect : { targetUrl: '', fallbackUrl: '' },
+    });
+
     const { data: updatedRow, error: updateErr } = await supabase
       .from('qr_codes')
       .update({
         title: nextTitle,
-        client_name: nextClientName,
+        client_name: effectiveClientName,
         mode: nextMode,
-        destination_url: destinationUrl,
-        fallback_url: nextRedirect.fallbackUrl || '',
+        destination_url: effectiveDestinationUrl,
+        fallback_url: effectiveFallbackUrl,
         status: nextStatus,
         qr_style_json: stylePayload,
         updated_at: now,
@@ -1165,12 +1355,277 @@ export const qrService = {
       clientName: payload.clientName.trim(),
       mode: payload.mode,
       assigned: true,
+      isClaimed: true,
+      claimedAt: new Date().toISOString(),
       status: 'ACTIVE',
       profile: nextProfile,
       redirect: nextRedirect,
       whatsapp: nextWa,
       upi: nextUpi,
     });
+  },
+
+  async claimPublicQR(
+    slug: string,
+    payload: PublicClaimPayload
+  ): Promise<{ qr: DynamicQR; alreadyClaimed: boolean }> {
+    const cleanSlug = slug.trim().toLowerCase();
+    if (!cleanSlug) {
+      throw new Error('Missing QR slug.');
+    }
+
+    const { data: existingData, error: fetchErr } = await supabase
+      .from('qr_codes')
+      .select('*')
+      .eq('slug', cleanSlug)
+      .maybeSingle();
+
+    if (fetchErr) {
+      throw new Error(formatSupabaseError(fetchErr, 'Failed to verify QR activation status'));
+    }
+    if (!existingData) {
+      throw new Error(`No dynamic TAPZO card is registered for slug ${cleanSlug}.`);
+    }
+
+    const existingRow = existingData as DbQrCodeRow;
+    if (existingRow.status === 'PAUSED' || existingRow.status === 'ARCHIVED') {
+      throw new Error('This QR card is currently paused or archived and cannot be activated.');
+    }
+
+    let profileRow: DbSmartProfileRow | null = null;
+    if (existingRow.mode === 'SMART_PROFILE') {
+      const { data: profData } = await supabase
+        .from('smart_profiles')
+        .select('*')
+        .eq('qr_id', existingRow.id)
+        .maybeSingle();
+      profileRow = (profData as DbSmartProfileRow | null) || null;
+    }
+
+    const hydrated = hydrateQrRow(existingRow, profileRow);
+    if (!isQrUnclaimedOrUnassigned(hydrated)) {
+      return { qr: hydrated, alreadyClaimed: true };
+    }
+
+    if (payload.mode !== hydrated.mode) {
+      throw new Error('Activation mode does not match this QR card configuration.');
+    }
+
+    const now = new Date().toISOString();
+    const styleObj = parseJsonObject(existingRow.qr_style_json);
+    const meta = (styleObj?._tapzo as TapzoStyleMeta | undefined) || {};
+
+    let cleanTitle = '';
+    let nextClientName = '';
+    let destinationUrl = '';
+    let nextRedirect: RedirectData = {
+      targetUrl: '',
+      fallbackUrl: hydrated.redirect.fallbackUrl || '',
+    };
+    let nextWhatsapp: WhatsAppData = { phone: '', message: '' };
+    let nextUpi: UpiData = { upiId: '', payeeName: '', amount: '', note: '' };
+    let nextProfile: SmartProfileData | null = null;
+
+    if (payload.mode === 'SMART_PROFILE') {
+      const p = payload.profile;
+      const fullName = p.fullName.trim().slice(0, 120);
+      if (!fullName || /^unassigned(\s+card)?$/i.test(fullName)) {
+        throw new Error('Full Name is required to activate your Smart Profile.');
+      }
+
+      const phone = p.phone.trim().slice(0, 32);
+      const whatsapp = p.whatsapp.trim().slice(0, 32);
+      const email = p.email.trim().slice(0, 160);
+      const upiId = p.upiId.trim().slice(0, 120);
+      const avatarUrl = p.avatarUrl.trim();
+
+      if (phone && !isValidPhone(phone)) {
+        throw new Error('Enter a valid Phone Number (7–15 digits).');
+      }
+      if (whatsapp && !isValidPhone(whatsapp)) {
+        throw new Error('Enter a valid WhatsApp Number (7–15 digits).');
+      }
+      if (email && !isValidEmail(email)) {
+        throw new Error('Enter a valid Email address.');
+      }
+      if (upiId && !isValidUpiId(upiId)) {
+        throw new Error('Enter a valid UPI ID (e.g., name@okaxis).');
+      }
+      if (avatarUrl) {
+        if (avatarUrl.length > 700_000) {
+          throw new Error('Profile photo data is too large. Please use a smaller image or URL.');
+        }
+        if (!isSafeImageSrc(avatarUrl)) {
+          throw new Error('Profile Photo must be a valid https:// URL or uploaded PNG/JPEG/WebP.');
+        }
+      }
+
+      const validateOptionalWeb = (raw: string, label: string): string => {
+        const trimmed = raw.trim();
+        if (!trimmed) return '';
+        const check = validateUrl(trimmed, ['https:', 'http:'], true);
+        if (!check.valid || !check.normalized) {
+          throw new Error(`${label}: ${check.error || 'Enter a valid http:// or https:// URL.'}`);
+        }
+        return check.normalized;
+      };
+
+      const website = validateOptionalWeb(p.website, 'Website URL');
+      const instagram = validateOptionalWeb(p.instagram, 'Instagram URL');
+      const linkedin = validateOptionalWeb(p.linkedin, 'LinkedIn URL');
+      const youtube = validateOptionalWeb(p.youtube, 'YouTube URL');
+      const googleMaps = validateOptionalWeb(p.googleMaps, 'Google Maps Location URL');
+
+      const designation = p.designation.trim().slice(0, 120);
+      const company = p.company.trim().slice(0, 120);
+      const bio = p.bio.trim().slice(0, 500);
+
+      nextProfile = {
+        fullName,
+        designation,
+        company,
+        bio,
+        avatarUrl,
+        phone,
+        whatsapp,
+        email,
+        website,
+        upiId,
+        instagram,
+        linkedin,
+        youtube,
+        googleMaps,
+        cardTheme: hydrated.profile.cardTheme || 'obsidian',
+        saveContactVcfEnabled: hydrated.profile.saveContactVcfEnabled !== false,
+      };
+
+      cleanTitle = company ? `${fullName} — ${company}` : `${fullName} — Smart Card`;
+      nextClientName = fullName;
+      destinationUrl = website || '';
+    } else if (payload.mode === 'REDIRECT_URL') {
+      const nameOrTitle = payload.title.trim().slice(0, 120);
+      if (!nameOrTitle || /^unassigned(\s+card)?$/i.test(nameOrTitle)) {
+        throw new Error('Please enter a Name / Title.');
+      }
+
+      const urlCheck = validateUrl(payload.websiteUrl, ['https:', 'http:'], true);
+      if (!payload.websiteUrl.trim() || !urlCheck.valid || !urlCheck.normalized) {
+        throw new Error(urlCheck.error || 'Enter a valid Website URL (https://...).');
+      }
+
+      cleanTitle = nameOrTitle;
+      nextClientName = nameOrTitle;
+      destinationUrl = urlCheck.normalized;
+      nextRedirect = {
+        targetUrl: urlCheck.normalized,
+        fallbackUrl: hydrated.redirect.fallbackUrl || '',
+      };
+    } else if (payload.mode === 'WHATSAPP') {
+      const cleanName = payload.name.trim().slice(0, 120);
+      if (!cleanName || /^unassigned(\s+card)?$/i.test(cleanName)) {
+        throw new Error('Please enter your Name.');
+      }
+
+      const cleanPhone = payload.whatsappNumber.trim().slice(0, 32);
+      if (!cleanPhone || !isValidPhone(cleanPhone)) {
+        throw new Error('Enter a valid WhatsApp Number with country code (7–15 digits).');
+      }
+
+      const waUrl = buildWhatsAppUrl(cleanPhone, '');
+      if (!waUrl) {
+        throw new Error('Unable to build WhatsApp link from this number.');
+      }
+
+      cleanTitle = cleanName;
+      nextClientName = cleanName;
+      destinationUrl = waUrl;
+      nextWhatsapp = {
+        phone: cleanPhone,
+        message: '',
+      };
+    } else if (payload.mode === 'UPI_PAYMENT') {
+      const cleanName = payload.name.trim().slice(0, 120);
+      if (!cleanName || /^unassigned(\s+card)?$/i.test(cleanName)) {
+        throw new Error('Please enter your Name.');
+      }
+
+      const cleanUpiId = payload.upiId.trim().slice(0, 120);
+      if (!cleanUpiId || !isValidUpiId(cleanUpiId)) {
+        throw new Error('Enter a valid UPI ID (e.g., business@icici or name@okaxis).');
+      }
+
+      const upiUrl = buildUpiUrl(cleanUpiId, cleanName);
+      if (!upiUrl) {
+        throw new Error('Unable to build UPI payment link from this UPI ID.');
+      }
+
+      cleanTitle = cleanName;
+      nextClientName = cleanName;
+      destinationUrl = upiUrl;
+      nextUpi = {
+        upiId: cleanUpiId,
+        payeeName: cleanName,
+        amount: '',
+        note: '',
+      };
+    }
+
+    const stylePayload = buildDbStylePayload(hydrated.customization, {
+      ...meta,
+      priorityTier: hydrated.priorityTier || 'STANDARD',
+      assigned: true,
+      isClaimed: true,
+      claimedAt: now,
+      redirect: nextRedirect,
+      whatsapp: nextWhatsapp,
+      upi: nextUpi,
+    });
+
+    const { data: updatedRows, error: updateErr } = await supabase
+      .from('qr_codes')
+      .update({
+        title: cleanTitle,
+        client_name: nextClientName,
+        mode: existingRow.mode,
+        destination_url: destinationUrl,
+        status: 'ACTIVE',
+        qr_style_json: stylePayload,
+        updated_at: now,
+      })
+      .eq('id', existingRow.id)
+      .eq('updated_at', existingRow.updated_at)
+      .select('*');
+
+    if (updateErr) {
+      throw new Error(formatSupabaseError(updateErr, 'Failed to activate QR code'));
+    }
+
+    if (!updatedRows || updatedRows.length === 0) {
+      const refetched = await this.getQRBySlug(cleanSlug);
+      if (refetched && !isQrUnclaimedOrUnassigned(refetched)) {
+        return { qr: refetched, alreadyClaimed: true };
+      }
+      throw new Error('Activation conflicted with another request. Please refresh and try again.');
+    }
+
+    let savedProfileRow = profileRow;
+    if (existingRow.mode === 'SMART_PROFILE' && nextProfile) {
+      const profPayload = buildSmartProfileDbRow(existingRow.id, nextProfile);
+      const { data: profData, error: profErr } = await supabase
+        .from('smart_profiles')
+        .upsert(profPayload, { onConflict: 'qr_id' })
+        .select('*')
+        .single();
+      if (profErr) {
+        throw new Error(formatSupabaseError(profErr, 'QR claimed, but failed saving Smart Profile'));
+      }
+      savedProfileRow = (profData as DbSmartProfileRow) || null;
+    }
+
+    return {
+      qr: hydrateQrRow(updatedRows[0] as DbQrCodeRow, savedProfileRow, hydrated.batchName),
+      alreadyClaimed: false,
+    };
   },
 
   async toggleStatus(id: string): Promise<DynamicQR | null> {
@@ -1274,7 +1729,8 @@ export const qrService = {
     const stylePayload = buildDbStylePayload(normalizedCustom, {
       priorityTier: 'STANDARD',
       assigned: false,
-      redirect: { targetUrl: 'https://tapzo.in', fallbackUrl: '' },
+      isClaimed: false,
+      redirect: { targetUrl: '', fallbackUrl: '' },
       whatsapp: { phone: '', message: '' },
       upi: { upiId: '', payeeName: '', amount: '', note: '' },
     });
@@ -1289,7 +1745,7 @@ export const qrService = {
         client_name: 'Unassigned Card',
         batch_id: batchRow.id,
         mode: params.defaultMode,
-        destination_url: params.defaultMode === 'REDIRECT_URL' ? 'https://tapzo.in' : '',
+        destination_url: '',
         fallback_url: '',
         status: 'ACTIVE' as QRStatus,
         qr_style_json: stylePayload,
@@ -1353,9 +1809,12 @@ export const qrService = {
     });
 
     if (rpcErr) {
-      // Check if QR exists (e.g. paused) before throwing
+      // Check if QR exists (e.g. paused or unclaimed without destination) before throwing
       const fallbackQr = await this.getQRBySlug(cleanSlug).catch(() => null);
-      if (fallbackQr && fallbackQr.status !== 'ACTIVE') {
+      if (
+        fallbackQr &&
+        (fallbackQr.status !== 'ACTIVE' || isQrUnclaimedOrUnassigned(fallbackQr))
+      ) {
         return fallbackQr;
       }
       throw new Error(formatSupabaseError(rpcErr, 'Scan resolver RPC failed'));
@@ -1369,20 +1828,24 @@ export const qrService = {
       return await this.getQRBySlug(cleanSlug);
     }
 
-    let profileRow: DbSmartProfileRow | null = null;
-    if (rpcQr.mode === 'SMART_PROFILE') {
-      const { data: profData, error: profErr } = await supabase
-        .from('smart_profiles')
-        .select('*')
-        .eq('qr_id', rpcQr.id)
-        .maybeSingle();
-      if (profErr) {
-        throw new Error(formatSupabaseError(profErr, 'Failed to load Smart Profile'));
-      }
-      profileRow = (profData as DbSmartProfileRow | null) || null;
-    }
+    let hydrated = await this.getQRBySlug(cleanSlug);
 
-    const hydrated = hydrateQrRow(rpcQr, profileRow);
+    if (!hydrated) {
+      let profileRow: DbSmartProfileRow | null = null;
+      if (rpcQr.mode === 'SMART_PROFILE') {
+        const { data: profData, error: profErr } = await supabase
+          .from('smart_profiles')
+          .select('*')
+          .eq('qr_id', rpcQr.id)
+          .maybeSingle();
+        if (profErr) {
+          throw new Error(formatSupabaseError(profErr, 'Failed to load Smart Profile'));
+        }
+        profileRow = (profData as DbSmartProfileRow | null) || null;
+      }
+
+      hydrated = hydrateQrRow(rpcQr, profileRow);
+    }
 
     if (hydrated.status === 'ACTIVE') {
       const syntheticScan: ScanLog = {
@@ -1734,6 +2197,7 @@ export const qrService = {
           status:
             item.status === 'PAUSED' || item.status === 'ARCHIVED' ? item.status : 'ACTIVE',
           assigned: item.assigned !== false,
+          isClaimed: item.isClaimed !== undefined ? item.isClaimed : item.assigned !== false,
           profile: {
             ...createEmptyProfile(),
             ...(item.profile || {}),
@@ -1744,7 +2208,7 @@ export const qrService = {
             googleMaps: safeUrl(item.profile?.googleMaps || ''),
           },
           redirect: {
-            targetUrl: safeUrl(item.redirect?.targetUrl || '') || 'https://tapzo.in',
+            targetUrl: safeUrl(item.redirect?.targetUrl || ''),
             fallbackUrl: safeUrl(item.redirect?.fallbackUrl || ''),
           },
           whatsapp: {

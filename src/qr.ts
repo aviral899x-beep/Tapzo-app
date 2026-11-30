@@ -110,6 +110,8 @@ export interface DynamicQR {
   status: QRStatus;
   priorityTier?: QRTier;
   assigned: boolean;
+  isClaimed?: boolean;
+  claimedAt?: string;
   batchId?: string;
   batchName?: string;
   profile: SmartProfileData;
@@ -186,6 +188,42 @@ export interface TapzoBackupPayload {
   alerts?: AlertEventLog[];
   settings: AppSettings;
 }
+
+export type PublicClaimPayload =
+  | {
+      mode: 'SMART_PROFILE';
+      profile: {
+        fullName: string;
+        designation: string;
+        company: string;
+        bio: string;
+        avatarUrl: string;
+        phone: string;
+        whatsapp: string;
+        email: string;
+        website: string;
+        upiId: string;
+        instagram: string;
+        linkedin: string;
+        youtube: string;
+        googleMaps: string;
+      };
+    }
+  | {
+      mode: 'REDIRECT_URL';
+      title: string;
+      websiteUrl: string;
+    }
+  | {
+      mode: 'WHATSAPP';
+      name: string;
+      whatsappNumber: string;
+    }
+  | {
+      mode: 'UPI_PAYMENT';
+      name: string;
+      upiId: string;
+    };
 
 export type AppRoute =
   | { view: 'dashboard' }

@@ -14,9 +14,9 @@ import {
   UserCheck,
   Wallet,
 } from 'lucide-react';
-import { InteractiveQRPreview } from './InteractiveQRPreview';
-import { PublicDomainWarningBanner } from './PublicDomainWarningBanner';
-import { SmartCardRenderer } from './SmartCardRenderer';
+import { InteractiveQRPreview } from '../components/InteractiveQRPreview';
+import { PublicDomainWarningBanner } from '../components/PublicDomainWarningBanner';
+import { SmartCardRenderer } from '../components/SmartCardRenderer';
 import {
   createEmptyProfile,
   DEFAULT_AVATARS,
@@ -24,7 +24,7 @@ import {
   generateUniqueSlug,
   normalizeCustomization,
   qrService,
-} from './qrService';
+} from '../services/qrService';
 import {
   AppSettings,
   CardTheme,
@@ -37,7 +37,7 @@ import {
   SmartProfileData,
   UpiData,
   WhatsAppData,
-} from './types/qr';
+} from '../types/qr';
 import {
   buildUpiUrl,
   buildWhatsAppUrl,
@@ -45,7 +45,7 @@ import {
   isValidPhone,
   isValidUpiId,
   validateUrl,
-} from './validation';
+} from '../utils/validation';
 
 interface QRStudioViewProps {
   existingQr?: DynamicQR;
@@ -118,6 +118,9 @@ export const QRStudioView: React.FC<QRStudioViewProps> = ({
   const [priorityTier, setPriorityTier] = useState<QRTier>(
     existingQr?.priorityTier || 'STANDARD'
   );
+  const [isClaimed, setIsClaimed] = useState<boolean>(
+    existingQr ? existingQr.isClaimed !== false : true
+  );
 
   const [profile, setProfile] = useState<SmartProfileData>(() =>
     existingQr?.profile ? { ...existingQr.profile } : createEmptyProfile()
@@ -125,7 +128,7 @@ export const QRStudioView: React.FC<QRStudioViewProps> = ({
   const [redirect, setRedirect] = useState<RedirectData>(() =>
     existingQr?.redirect
       ? { ...existingQr.redirect }
-      : { targetUrl: 'https://tapzo.in', fallbackUrl: '' }
+      : { targetUrl: '', fallbackUrl: '' }
   );
   const [whatsapp, setWhatsapp] = useState<WhatsAppData>(() =>
     existingQr?.whatsapp ? { ...existingQr.whatsapp } : { phone: '', message: '' }
@@ -154,6 +157,7 @@ export const QRStudioView: React.FC<QRStudioViewProps> = ({
       setMode(existingQr.mode);
       setStatus(existingQr.status);
       setPriorityTier(existingQr.priorityTier || 'STANDARD');
+      setIsClaimed(existingQr.isClaimed !== false);
       setProfile({ ...existingQr.profile });
       setRedirect({ ...existingQr.redirect });
       setWhatsapp({ ...existingQr.whatsapp });
@@ -167,8 +171,9 @@ export const QRStudioView: React.FC<QRStudioViewProps> = ({
       setMode('SMART_PROFILE');
       setStatus('ACTIVE');
       setPriorityTier('STANDARD');
+      setIsClaimed(true);
       setProfile(createEmptyProfile());
-      setRedirect({ targetUrl: 'https://tapzo.in', fallbackUrl: '' });
+      setRedirect({ targetUrl: '', fallbackUrl: '' });
       setWhatsapp({ phone: '', message: '' });
       setUpi({ upiId: '', payeeName: '', amount: '', note: '' });
       setCustomization({ ...DEFAULT_CUSTOMIZATION });
@@ -182,16 +187,43 @@ export const QRStudioView: React.FC<QRStudioViewProps> = ({
     [slug, settings]
   );
 
+  const draftHasDestination = useMemo(() => {
+    switch (mode) {
+      case 'REDIRECT_URL':
+        return Boolean(redirect.targetUrl.trim());
+      case 'SMART_PROFILE':
+        return Boolean(
+          profile.fullName.trim() ||
+            profile.phone.trim() ||
+            profile.email.trim() ||
+            profile.website.trim() ||
+            profile.upiId.trim()
+        );
+      case 'WHATSAPP':
+        return Boolean(whatsapp.phone.trim());
+      case 'UPI_PAYMENT':
+        return Boolean(upi.upiId.trim());
+      default:
+        return false;
+    }
+  }, [mode, redirect.targetUrl, profile, whatsapp.phone, upi.upiId]);
+
+  const effectiveDraftClaimed = isClaimed && draftHasDestination;
+
   const liveDraftQr: DynamicQR = useMemo(
     () => ({
       id: existingQr?.id || 'draft',
       slug,
       title: title.trim() || profile.fullName.trim() || 'Untitled TAPZO QR',
-      clientName: clientName.trim() || profile.fullName.trim() || 'Client',
+      clientName:
+        clientName.trim() ||
+        profile.fullName.trim() ||
+        (effectiveDraftClaimed ? 'Client' : 'Unassigned Card'),
       mode,
       status,
       priorityTier,
-      assigned: true,
+      assigned: effectiveDraftClaimed,
+      isClaimed: effectiveDraftClaimed,
       batchId: existingQr?.batchId,
       batchName: existingQr?.batchName,
       profile,
@@ -211,6 +243,7 @@ export const QRStudioView: React.FC<QRStudioViewProps> = ({
       mode,
       status,
       priorityTier,
+      effectiveDraftClaimed,
       profile,
       redirect,
       whatsapp,
@@ -258,6 +291,15 @@ export const QRStudioView: React.FC<QRStudioViewProps> = ({
   const validateForm = (): boolean => {
     const nextErrors: Record<string, string> = {};
 
+    if (!isClaimed) {
+      if (mode === 'REDIRECT_URL' && redirect.targetUrl.trim()) {
+        const check = validateUrl(redirect.targetUrl, ['https:', 'http:'], true);
+        if (!check.valid) nextErrors.targetUrl = check.error || 'Invalid URL.';
+      }
+      setErrors(nextErrors);
+      return Object.keys(nextErrors).length === 0;
+    }
+
     if (!title.trim() && !(mode === 'SMART_PROFILE' && profile.fullName.trim())) {
       nextErrors.title = 'Enter a card title or profile name.';
     }
@@ -297,9 +339,7 @@ export const QRStudioView: React.FC<QRStudioViewProps> = ({
     }
 
     if (mode === 'REDIRECT_URL') {
-      if (!redirect.targetUrl.trim()) {
-        nextErrors.targetUrl = 'Target URL is required.';
-      } else {
+      if (redirect.targetUrl.trim()) {
         const check = validateUrl(redirect.targetUrl, ['https:', 'http:'], true);
         if (!check.valid) nextErrors.targetUrl = check.error || 'Invalid URL.';
       }
@@ -337,9 +377,37 @@ export const QRStudioView: React.FC<QRStudioViewProps> = ({
       return check.valid ? check.normalized : '';
     };
 
+    const normalizedTargetUrl = normalizeWeb(redirect.targetUrl);
+    const hasDestination = (() => {
+      switch (mode) {
+        case 'REDIRECT_URL':
+          return Boolean(normalizedTargetUrl);
+        case 'SMART_PROFILE':
+          return Boolean(
+            profile.fullName.trim() ||
+              profile.phone.trim() ||
+              profile.email.trim() ||
+              profile.website.trim() ||
+              profile.upiId.trim()
+          );
+        case 'WHATSAPP':
+          return Boolean(whatsapp.phone.trim());
+        case 'UPI_PAYMENT':
+          return Boolean(upi.upiId.trim());
+        default:
+          return false;
+      }
+    })();
+
+    const effectiveClaimed = isClaimed && hasDestination;
+
     const resolvedTitle =
       title.trim() ||
-      (mode === 'SMART_PROFILE' ? `${profile.fullName.trim()} — Smart Card` : `TAPZO ${slug}`);
+      (mode === 'SMART_PROFILE' && profile.fullName.trim()
+        ? `${profile.fullName.trim()} — Smart Card`
+        : !effectiveClaimed
+          ? `Pre-Printed Card — ${slug}`
+          : `TAPZO ${slug}`);
 
     setIsSaving(true);
     try {
@@ -347,33 +415,47 @@ export const QRStudioView: React.FC<QRStudioViewProps> = ({
         {
           slug,
           title: resolvedTitle,
-          clientName: clientName.trim() || profile.fullName.trim() || 'TAPZO Client',
+          clientName:
+            clientName.trim() ||
+            profile.fullName.trim() ||
+            (effectiveClaimed ? 'TAPZO Client' : 'Unassigned Card'),
           mode,
           status,
           priorityTier,
-          assigned: true,
+          assigned: effectiveClaimed,
+          isClaimed: effectiveClaimed,
           batchId: existingQr?.batchId,
           batchName: existingQr?.batchName,
-          profile: {
-            ...profile,
-            website: normalizeWeb(profile.website),
-            instagram: normalizeWeb(profile.instagram),
-            linkedin: normalizeWeb(profile.linkedin),
-            youtube: normalizeWeb(profile.youtube),
-            googleMaps: normalizeWeb(profile.googleMaps),
-          },
-          redirect: {
-            targetUrl: normalizeWeb(redirect.targetUrl) || 'https://tapzo.in',
-            fallbackUrl: normalizeWeb(redirect.fallbackUrl),
-          },
-          whatsapp,
-          upi,
+          profile: effectiveClaimed
+            ? {
+                ...profile,
+                website: normalizeWeb(profile.website),
+                instagram: normalizeWeb(profile.instagram),
+                linkedin: normalizeWeb(profile.linkedin),
+                youtube: normalizeWeb(profile.youtube),
+                googleMaps: normalizeWeb(profile.googleMaps),
+              }
+            : {
+                ...createEmptyProfile(),
+                company: '',
+                cardTheme: profile.cardTheme,
+                saveContactVcfEnabled: profile.saveContactVcfEnabled,
+              },
+          redirect: effectiveClaimed
+            ? {
+                targetUrl: normalizedTargetUrl,
+                fallbackUrl: normalizeWeb(redirect.fallbackUrl),
+              }
+            : { targetUrl: '', fallbackUrl: '' },
+          whatsapp: effectiveClaimed ? whatsapp : { phone: '', message: '' },
+          upi: effectiveClaimed ? upi : { upiId: '', payeeName: '', amount: '', note: '' },
           customization: normalizeCustomization(customization),
         },
         existingQr?.id
       );
 
       if (saved) {
+        setIsClaimed(saved.isClaimed !== false);
         setSavedNotice(true);
         setTimeout(() => setSavedNotice(false), 2600);
       }
@@ -540,6 +622,50 @@ export const QRStudioView: React.FC<QRStudioViewProps> = ({
                 </div>
               </div>
             </div>
+
+            <div className="pt-2 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="text-xs font-medium text-slate-200">
+                  Pre-Printed Card Claim Status
+                </div>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  Unclaimed cards open a standalone mode-specific Client Activation page on first
+                  scan, then lock once claimed.
+                </p>
+              </div>
+              <div className="inline-flex items-center p-1 bg-[#060911] border border-slate-800 rounded-lg">
+                <button
+                  type="button"
+                  onClick={() => setIsClaimed(true)}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+                    isClaimed ? 'bg-[#2563EB] text-white' : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  Claimed / Active
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsClaimed(false);
+                    setRedirect({ targetUrl: '', fallbackUrl: '' });
+                    setWhatsapp({ phone: '', message: '' });
+                    setUpi({ upiId: '', payeeName: '', amount: '', note: '' });
+                    setProfile((prev) => ({
+                      ...createEmptyProfile(),
+                      company: '',
+                      cardTheme: prev.cardTheme,
+                      saveContactVcfEnabled: prev.saveContactVcfEnabled,
+                    }));
+                    setErrors({});
+                  }}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+                    !isClaimed ? 'bg-amber-600 text-white' : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  Unclaimed (Client Activates)
+                </button>
+              </div>
+            </div>
           </div>
 
           {/* Mode Selector */}
@@ -584,6 +710,18 @@ export const QRStudioView: React.FC<QRStudioViewProps> = ({
             <h2 className="text-base font-bold text-white font-display pb-3 border-b border-slate-800">
               03. Live Destination Details
             </h2>
+
+            {!isClaimed && (
+              <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs leading-relaxed">
+                Unclaimed activation is enabled for{' '}
+                <span className="font-semibold text-white">
+                  {MODE_OPTIONS.find((m) => m.mode === mode)?.label}
+                </span>
+                . Any destination fields entered below will remain blank until your client
+                completes the standalone activation form on{' '}
+                <span className="font-mono text-amber-300">/q/{slug}</span>.
+              </div>
+            )}
 
             {mode === 'SMART_PROFILE' && (
               <div className="space-y-4">
