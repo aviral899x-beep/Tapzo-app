@@ -24,9 +24,9 @@ import {
   X,
   Youtube,
 } from 'lucide-react';
-import { SmartCardRenderer } from '../components/SmartCardRenderer';
-import { isQrUnclaimedOrUnassigned, qrService } from '../services/qrService';
-import { DynamicQR, PublicClaimPayload } from '../types/qr';
+import { SmartCardRenderer } from './SmartCardRenderer';
+import { isQrUnclaimedOrUnassigned, qrService } from './qrService';
+import { DynamicQR, PublicClaimPayload } from './types/qr';
 import {
   buildWhatsAppUrl,
   isSafeImageSrc,
@@ -34,7 +34,7 @@ import {
   isValidPhone,
   isValidUpiId,
   validateUrl,
-} from '../utils/validation';
+} from './validation';
 
 interface PublicScanViewProps {
   slug: string;
