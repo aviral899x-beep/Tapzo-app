@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from 'react';
-import { ExternalLink, RefreshCw, Smartphone, X } from 'lucide-react';
-import { DynamicQR } from './types/qr';
+import { Edit3, ExternalLink, KeyRound, RefreshCw, Smartphone, X } from 'lucide-react';
+import { isQrUnclaimedOrUnassigned } from '../services/qrService';
+import { DynamicQR } from '../types/qr';
 import { SmartCardRenderer } from './SmartCardRenderer';
 
 interface PhoneSimulatorModalProps {
@@ -32,6 +33,8 @@ export const PhoneSimulatorModal: React.FC<PhoneSimulatorModalProps> = ({
   }, [qr, onRecordSimulatedScan]);
 
   if (!qr) return null;
+
+  const showOwnerActionsPreview = qr.status === 'ACTIVE' && !isQrUnclaimedOrUnassigned(qr);
 
   return (
     <div
@@ -94,7 +97,33 @@ export const PhoneSimulatorModal: React.FC<PhoneSimulatorModalProps> = ({
               </span>
             </div>
             <div className="max-h-[65vh] overflow-y-auto">
-              <SmartCardRenderer qr={qr} slug={qr.slug} isPreviewMode />
+              <SmartCardRenderer
+                qr={qr}
+                slug={qr.slug}
+                isPreviewMode
+                footerActions={
+                  showOwnerActionsPreview ? (
+                    <div className="rounded-xl bg-[#111827] border border-slate-800 px-3 py-2 flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => onOpenStandaloneRoute(qr.slug)}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#2563EB]/15 border border-blue-500/35 text-[11px] font-semibold text-white cursor-pointer"
+                      >
+                        <Edit3 className="w-3 h-3 text-[#60A5FA]" />
+                        Owner? Edit Card
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onOpenStandaloneRoute(qr.slug)}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-700 text-[11px] font-medium text-[#60A5FA] cursor-pointer"
+                      >
+                        <KeyRound className="w-3 h-3" />
+                        Forgot PIN?
+                      </button>
+                    </div>
+                  ) : undefined
+                }
+              />
             </div>
           </div>
         </div>

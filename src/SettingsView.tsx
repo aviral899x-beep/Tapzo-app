@@ -4,33 +4,61 @@ import {
   Bell,
   Check,
   CheckCircle2,
+  CreditCard,
   Database,
   Download,
+  Eye,
+  EyeOff,
   FileJson,
   FileSpreadsheet,
   Globe,
   Loader2,
   Mail,
+  MessageSquare,
   RefreshCw,
   Save,
   Send,
+  ShieldCheck,
   Sparkles,
   Upload,
+  UserCog,
 } from 'lucide-react';
-import { ConfirmModal } from './ConfirmModal';
+import { ConfirmModal } from '../components/ConfirmModal';
 import {
   DEFAULT_NOTIFICATION_SETTINGS,
   normalizeNotificationSettings,
   qrService,
-} from './qrService';
-import { SUPABASE_URL, SupabaseHealthStatus } from './supabaseClient';
-import { AlertEventLog, AppSettings, DynamicQR, NotificationSettings } from './types/qr';
+} from '../services/qrService';
+import { SUPABASE_URL, SupabaseHealthStatus } from '../services/supabaseClient';
+import {
+  AdminProfileSettings,
+  AlertEventLog,
+  AppSettings,
+  DynamicQR,
+  NotificationSettings,
+  PaymentGatewaySettings,
+  RenewalPricing,
+  WhatsAppApiSettings,
+} from '../types/qr';
 import {
   BrowserPushPermission,
   getBrowserPushPermission,
   requestBrowserPushPermission,
-} from './notifications';
-import { isValidEmail, validateCustomBaseDomain } from './validation';
+} from '../utils/notifications';
+import {
+  DEFAULT_EXPIRY_ALERT_TEMPLATE,
+  DEFAULT_RENEWAL_PRICING,
+  normalizeRenewalPricing,
+  RENEWAL_PLANS,
+} from '../utils/subscription';
+import {
+  isValidEmail,
+  isValidPhone,
+  isValidUpiId,
+  normalizePhoneNumber,
+  validateCustomBaseDomain,
+  validateUrl,
+} from '../utils/validation';
 
 interface SettingsViewProps {
   settings: AppSettings;
@@ -40,7 +68,7 @@ interface SettingsViewProps {
   batchCount: number;
   supabaseHealth: SupabaseHealthStatus | null;
   onRecheckConnection: () => Promise<void>;
-  onSaveSettings: (next: AppSettings) => void;
+  onSaveSettings: (next: AppSettings) => Promise<void> | void;
   onDataChanged: () => Promise<void> | void;
   onTriggerTestAlert?: () => AlertEventLog | null;
 }
@@ -86,17 +114,154 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [seedConfirmOpen, setSeedConfirmOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  // 1. Admin Profile & Renewal Details Box
+  const [adminProfile, setAdminProfile] = useState<AdminProfileSettings>(() => ({
+    whatsappNumber: settings.adminProfile?.whatsappNumber || '',
+    notificationEmail: settings.adminProfile?.notificationEmail || '',
+    upiId: settings.adminProfile?.upiId || '',
+  }));
+
+  // 2. Renewal Plan Pricing Box
+  const [renewalPricing, setRenewalPricing] = useState<RenewalPricing>(() =>
+    normalizeRenewalPricing(settings.renewalPricing || DEFAULT_RENEWAL_PRICING)
+  );
+
+  // 3. Expiry Alert Template Box
+  const [expiryAlertTemplate, setExpiryAlertTemplate] = useState<string>(
+    () => settings.expiryAlertTemplate || DEFAULT_EXPIRY_ALERT_TEMPLATE
+  );
+
+  // 4. WhatsApp API Integration Box
+  const [whatsappApi, setWhatsappApi] = useState<WhatsAppApiSettings>(() => ({
+    enabled: Boolean(settings.whatsappApi?.enabled),
+    endpointUrl: settings.whatsappApi?.endpointUrl || '',
+    apiKey: settings.whatsappApi?.apiKey || '',
+    senderPhoneId: settings.whatsappApi?.senderPhoneId || '',
+  }));
+  const [showWaApiKey, setShowWaApiKey] = useState(false);
+
+  // 5. Future Payment / Auto-Renewal Connection Box
+  const [paymentGateway, setPaymentGateway] = useState<PaymentGatewaySettings>(() => ({
+    autoRenewVerificationEnabled: Boolean(
+      settings.paymentGateway?.autoRenewVerificationEnabled
+    ),
+    webhookUrl: settings.paymentGateway?.webhookUrl || '',
+    secretKey: settings.paymentGateway?.secretKey || '',
+  }));
+  const [showGatewaySecret, setShowGatewaySecret] = useState(false);
+
+  const [subSettingsErrors, setSubSettingsErrors] = useState<Record<string, string>>({});
+  const [isSavingSubSettings, setIsSavingSubSettings] = useState(false);
+  const [subSavedToast, setSubSavedToast] = useState<string | null>(null);
+
   const saveNotifPatch = (patch: Partial<NotificationSettings>) => {
     const nextNotif = normalizeNotificationSettings({ ...notif, ...patch });
     setNotif(nextNotif);
-    onSaveSettings({
+    void onSaveSettings({
       ...settings,
       customBaseDomain: settings.customBaseDomain,
       organizationName: settings.organizationName,
       notifications: nextNotif,
+      adminProfile,
+      renewalPricing,
+      expiryAlertTemplate,
+      whatsappApi,
+      paymentGateway,
     });
     setNotifSavedToast(true);
     setTimeout(() => setNotifSavedToast(false), 1800);
+  };
+
+  const handleSaveSubscriptionSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isSavingSubSettings) return;
+
+    const nextErrors: Record<string, string> = {};
+    const cleanWhatsapp = adminProfile.whatsappNumber.trim()
+      ? normalizePhoneNumber(adminProfile.whatsappNumber)
+      : '';
+    if (adminProfile.whatsappNumber.trim() && !isValidPhone(cleanWhatsapp)) {
+      nextErrors.adminWhatsapp = 'Enter a valid WhatsApp number with country code (7–15 digits).';
+    }
+
+    const cleanEmail = adminProfile.notificationEmail.trim();
+    if (cleanEmail && !isValidEmail(cleanEmail)) {
+      nextErrors.adminEmail = 'Enter a valid notification email address.';
+    }
+
+    const cleanUpi = adminProfile.upiId.trim();
+    if (cleanUpi && !isValidUpiId(cleanUpi)) {
+      nextErrors.adminUpi = 'Enter a valid UPI ID containing "@" (e.g. business@icici).';
+    }
+
+    const cleanWaEndpoint = whatsappApi.endpointUrl.trim();
+    if (cleanWaEndpoint) {
+      const check = validateUrl(cleanWaEndpoint, ['https:', 'http:'], false);
+      if (!check.valid) {
+        nextErrors.waEndpoint = check.error || 'Enter a valid WhatsApp API endpoint URL.';
+      }
+    }
+    if (whatsappApi.enabled && !cleanWaEndpoint) {
+      nextErrors.waEndpoint = 'Enter a WhatsApp API endpoint URL to enable API alerts.';
+    }
+
+    const cleanWebhook = paymentGateway.webhookUrl.trim();
+    if (cleanWebhook) {
+      const check = validateUrl(cleanWebhook, ['https:', 'http:'], false);
+      if (!check.valid) {
+        nextErrors.webhookUrl = check.error || 'Enter a valid webhook URL.';
+      }
+    }
+
+    if (Object.keys(nextErrors).length > 0) {
+      setSubSettingsErrors(nextErrors);
+      return;
+    }
+
+    setSubSettingsErrors({});
+    setIsSavingSubSettings(true);
+    try {
+      const nextAdminProfile: AdminProfileSettings = {
+        whatsappNumber: cleanWhatsapp,
+        notificationEmail: cleanEmail,
+        upiId: cleanUpi,
+      };
+      const nextPricing = normalizeRenewalPricing(renewalPricing);
+      const nextTemplate = expiryAlertTemplate.trim() || DEFAULT_EXPIRY_ALERT_TEMPLATE;
+      setAdminProfile(nextAdminProfile);
+      setRenewalPricing(nextPricing);
+      setExpiryAlertTemplate(nextTemplate);
+
+      await onSaveSettings({
+        ...settings,
+        customBaseDomain: customDomain,
+        organizationName: orgName.trim() || 'TAPZO',
+        notifications: notif,
+        adminProfile: nextAdminProfile,
+        renewalPricing: nextPricing,
+        expiryAlertTemplate: nextTemplate,
+        whatsappApi: {
+          ...whatsappApi,
+          endpointUrl: cleanWaEndpoint,
+          apiKey: whatsappApi.apiKey.trim(),
+          senderPhoneId: whatsappApi.senderPhoneId.trim(),
+        },
+        paymentGateway: {
+          ...paymentGateway,
+          webhookUrl: cleanWebhook,
+          secretKey: paymentGateway.secretKey.trim(),
+        },
+      });
+      setSubSavedToast('Subscription, renewal, and alert settings synced to Supabase.');
+      setTimeout(() => setSubSavedToast(null), 2800);
+    } catch (err) {
+      setSubSettingsErrors({
+        general:
+          err instanceof Error ? err.message : 'Unable to save settings to Supabase right now.',
+      });
+    } finally {
+      setIsSavingSubSettings(false);
+    }
   };
 
   const handleToggleBrowserPush = async () => {
@@ -403,6 +568,402 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             >
               <Save className="w-3.5 h-3.5" />
               Save Configuration
+            </button>
+          </div>
+        </div>
+      </form>
+
+      {/* Organized Subscription, Renewal & Alert Settings Boxes */}
+      <form onSubmit={handleSaveSubscriptionSettings} className="space-y-6">
+        {/* Box 1: Admin Profile & Renewal Details */}
+        <div className="tapzo-card rounded-xl p-6 space-y-4">
+          <div className="flex items-start justify-between gap-4 pb-3 border-b border-slate-800">
+            <div>
+              <h2 className="text-base font-bold text-white font-display">
+                Admin Profile & Renewal Details
+              </h2>
+              <p className="text-xs text-slate-400 mt-1">
+                Displayed on the TAPZO Renewal screen for manual UPI receiving and WhatsApp renewal
+                support (not an automated payment gateway).
+              </p>
+            </div>
+            <UserCog className="w-5 h-5 text-[#60A5FA] shrink-0" />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div>
+              <label
+                htmlFor="set-admin-wa"
+                className="block text-xs font-medium text-slate-300 mb-1.5"
+              >
+                Admin WhatsApp Number
+              </label>
+              <input
+                id="set-admin-wa"
+                type="tel"
+                value={adminProfile.whatsappNumber}
+                onChange={(e) =>
+                  setAdminProfile({ ...adminProfile, whatsappNumber: e.target.value })
+                }
+                placeholder="+91 98201 44510"
+                className="w-full px-3.5 py-2 text-sm font-mono bg-[#060911] border border-slate-800 rounded-lg text-white placeholder:text-slate-500 focus:outline-none focus:border-[#3B82F6]"
+              />
+              {subSettingsErrors.adminWhatsapp && (
+                <p className="mt-1 text-xs text-rose-400">{subSettingsErrors.adminWhatsapp}</p>
+              )}
+            </div>
+
+            <div>
+              <label
+                htmlFor="set-admin-email"
+                className="block text-xs font-medium text-slate-300 mb-1.5"
+              >
+                Admin Notification Email
+              </label>
+              <input
+                id="set-admin-email"
+                type="email"
+                value={adminProfile.notificationEmail}
+                onChange={(e) =>
+                  setAdminProfile({ ...adminProfile, notificationEmail: e.target.value })
+                }
+                placeholder="admin@tapzo.in"
+                className="w-full px-3.5 py-2 text-sm bg-[#060911] border border-slate-800 rounded-lg text-white placeholder:text-slate-500 focus:outline-none focus:border-[#3B82F6]"
+              />
+              {subSettingsErrors.adminEmail && (
+                <p className="mt-1 text-xs text-rose-400">{subSettingsErrors.adminEmail}</p>
+              )}
+            </div>
+
+            <div>
+              <label
+                htmlFor="set-admin-upi"
+                className="block text-xs font-medium text-slate-300 mb-1.5"
+              >
+                Admin UPI ID
+              </label>
+              <input
+                id="set-admin-upi"
+                type="text"
+                value={adminProfile.upiId}
+                onChange={(e) => setAdminProfile({ ...adminProfile, upiId: e.target.value })}
+                placeholder="tapzo.admin@okaxis"
+                className="w-full px-3.5 py-2 text-sm font-mono bg-[#060911] border border-slate-800 rounded-lg text-white placeholder:text-slate-500 focus:outline-none focus:border-[#3B82F6]"
+              />
+              {subSettingsErrors.adminUpi && (
+                <p className="mt-1 text-xs text-rose-400">{subSettingsErrors.adminUpi}</p>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Box 2: Renewal Plan Pricing */}
+        <div className="tapzo-card rounded-xl p-6 space-y-4">
+          <div className="flex items-start justify-between gap-4 pb-3 border-b border-slate-800">
+            <div>
+              <h2 className="text-base font-bold text-white font-display">Renewal Plan Pricing</h2>
+              <p className="text-xs text-slate-400 mt-1">
+                Configure renewal prices shown to clients on the expired/paused TAPZO Renewal
+                screen.
+              </p>
+            </div>
+            <CreditCard className="w-5 h-5 text-[#60A5FA] shrink-0" />
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+            {RENEWAL_PLANS.map((plan) => (
+              <div key={plan.key}>
+                <label
+                  htmlFor={`plan-price-${plan.key}`}
+                  className="block text-xs font-medium text-slate-300 mb-1.5"
+                >
+                  {plan.label} (INR)
+                </label>
+                <div className="relative">
+                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs text-slate-400 font-mono">
+                    ₹
+                  </span>
+                  <input
+                    id={`plan-price-${plan.key}`}
+                    type="number"
+                    min={0}
+                    step={1}
+                    value={renewalPricing[plan.key]}
+                    onChange={(e) =>
+                      setRenewalPricing((prev) => ({
+                        ...prev,
+                        [plan.key]: Math.max(0, Number(e.target.value) || 0),
+                      }))
+                    }
+                    className="w-full pl-7 pr-3 py-2 text-sm font-mono tabular-nums bg-[#060911] border border-slate-800 rounded-lg text-white focus:outline-none focus:border-[#3B82F6]"
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* Box 3: Expiry Alert Template */}
+        <div className="tapzo-card rounded-xl p-6 space-y-4">
+          <div className="flex items-start justify-between gap-4 pb-3 border-b border-slate-800">
+            <div>
+              <h2 className="text-base font-bold text-white font-display">Expiry Alert Template</h2>
+              <p className="text-xs text-slate-400 mt-1">
+                Used by the 1-click &ldquo;Send Alert&rdquo; button for expired subscription cards.
+                Supports{' '}
+                <span className="font-mono text-[#60A5FA]">
+                  {'{card_name}'}, {'{shop_name}'}, {'{slug}'}, {'{expiry_date}'}
+                </span>
+                .
+              </p>
+            </div>
+            <MessageSquare className="w-5 h-5 text-[#60A5FA] shrink-0" />
+          </div>
+
+          <textarea
+            rows={3}
+            value={expiryAlertTemplate}
+            onChange={(e) => setExpiryAlertTemplate(e.target.value)}
+            className="w-full px-3.5 py-2.5 text-sm bg-[#060911] border border-slate-800 rounded-lg text-white placeholder:text-slate-500 focus:outline-none focus:border-[#3B82F6]"
+          />
+
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {['{card_name}', '{shop_name}', '{slug}', '{expiry_date}'].map((token) => (
+                <button
+                  key={token}
+                  type="button"
+                  onClick={() =>
+                    setExpiryAlertTemplate((prev) =>
+                      prev.endsWith(' ') || !prev ? `${prev}${token}` : `${prev} ${token}`
+                    )
+                  }
+                  className="px-2 py-1 rounded-md border border-slate-700 bg-[#060911] hover:border-blue-500/40 font-mono text-[11px] text-[#60A5FA] cursor-pointer"
+                >
+                  +{token}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => setExpiryAlertTemplate(DEFAULT_EXPIRY_ALERT_TEMPLATE)}
+              className="text-xs text-slate-400 hover:text-white cursor-pointer"
+            >
+              Reset default template
+            </button>
+          </div>
+        </div>
+
+        {/* Box 4: WhatsApp API Integration */}
+        <div className="tapzo-card rounded-xl p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-4 pb-3 border-b border-slate-800">
+            <div>
+              <h2 className="text-base font-bold text-white font-display">
+                WhatsApp API Integration
+              </h2>
+              <p className="text-xs text-slate-400 mt-1">
+                When enabled and configured, &ldquo;Send Alert&rdquo; dispatches via this API;
+                otherwise it falls back to opening a pre-filled WhatsApp (<span className="font-mono">wa.me</span>) link.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                setWhatsappApi((prev) => ({ ...prev, enabled: !prev.enabled }))
+              }
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                whatsappApi.enabled
+                  ? 'bg-[#2563EB] border-[#2563EB] text-white'
+                  : 'bg-[#060911] border-slate-700 text-slate-300'
+              }`}
+            >
+              {whatsappApi.enabled ? 'API Enabled' : 'API Disabled'}
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div>
+              <label
+                htmlFor="set-wa-endpoint"
+                className="block text-xs font-medium text-slate-300 mb-1.5"
+              >
+                WhatsApp API Endpoint URL
+              </label>
+              <input
+                id="set-wa-endpoint"
+                type="url"
+                value={whatsappApi.endpointUrl}
+                onChange={(e) =>
+                  setWhatsappApi({ ...whatsappApi, endpointUrl: e.target.value })
+                }
+                placeholder="https://graph.facebook.com/v19.0/.../messages"
+                className="w-full px-3.5 py-2 text-sm font-mono bg-[#060911] border border-slate-800 rounded-lg text-white placeholder:text-slate-500 focus:outline-none focus:border-[#3B82F6]"
+              />
+              {subSettingsErrors.waEndpoint && (
+                <p className="mt-1 text-xs text-rose-400">{subSettingsErrors.waEndpoint}</p>
+              )}
+            </div>
+
+            <div>
+              <label
+                htmlFor="set-wa-token"
+                className="block text-xs font-medium text-slate-300 mb-1.5"
+              >
+                Access Token / API Key
+              </label>
+              <div className="relative">
+                <input
+                  id="set-wa-token"
+                  type={showWaApiKey ? 'text' : 'password'}
+                  value={whatsappApi.apiKey}
+                  onChange={(e) => setWhatsappApi({ ...whatsappApi, apiKey: e.target.value })}
+                  placeholder="Stored locally in admin browser"
+                  className="w-full pl-3.5 pr-9 py-2 text-sm font-mono bg-[#060911] border border-slate-800 rounded-lg text-white placeholder:text-slate-500 focus:outline-none focus:border-[#3B82F6]"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowWaApiKey((v) => !v)}
+                  aria-label={showWaApiKey ? 'Hide access token' : 'Show access token'}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
+                >
+                  {showWaApiKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <label
+                htmlFor="set-wa-sender"
+                className="block text-xs font-medium text-slate-300 mb-1.5"
+              >
+                Sender / Phone ID
+              </label>
+              <input
+                id="set-wa-sender"
+                type="text"
+                value={whatsappApi.senderPhoneId}
+                onChange={(e) =>
+                  setWhatsappApi({ ...whatsappApi, senderPhoneId: e.target.value })
+                }
+                placeholder="e.g., 104928371920384"
+                className="w-full px-3.5 py-2 text-sm font-mono bg-[#060911] border border-slate-800 rounded-lg text-white placeholder:text-slate-500 focus:outline-none focus:border-[#3B82F6]"
+              />
+            </div>
+          </div>
+        </div>
+
+        {/* Box 5: Future Payment / Auto-Renewal Connection */}
+        <div className="tapzo-card rounded-xl p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-4 pb-3 border-b border-slate-800">
+            <div>
+              <h2 className="text-base font-bold text-white font-display">
+                Future Payment / Auto-Renewal Connection
+              </h2>
+              <p className="text-xs text-slate-400 mt-1">
+                Pre-wire webhook and verification settings so payment gateway auto-renewal can be
+                connected later without changing core card flows.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                setPaymentGateway((prev) => ({
+                  ...prev,
+                  autoRenewVerificationEnabled: !prev.autoRenewVerificationEnabled,
+                }))
+              }
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                paymentGateway.autoRenewVerificationEnabled
+                  ? 'bg-[#2563EB] border-[#2563EB] text-white'
+                  : 'bg-[#060911] border-slate-700 text-slate-300'
+              }`}
+            >
+              <ShieldCheck className="w-3.5 h-3.5" />
+              {paymentGateway.autoRenewVerificationEnabled
+                ? 'Auto-Renew Verification On'
+                : 'Auto-Renew Verification Off'}
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label
+                htmlFor="set-pg-webhook"
+                className="block text-xs font-medium text-slate-300 mb-1.5"
+              >
+                Payment Webhook / Gateway Callback URL
+              </label>
+              <input
+                id="set-pg-webhook"
+                type="url"
+                value={paymentGateway.webhookUrl}
+                onChange={(e) =>
+                  setPaymentGateway({ ...paymentGateway, webhookUrl: e.target.value })
+                }
+                placeholder="https://api.yourdomain.com/webhooks/tapzo-renewal"
+                className="w-full px-3.5 py-2 text-sm font-mono bg-[#060911] border border-slate-800 rounded-lg text-white placeholder:text-slate-500 focus:outline-none focus:border-[#3B82F6]"
+              />
+              {subSettingsErrors.webhookUrl && (
+                <p className="mt-1 text-xs text-rose-400">{subSettingsErrors.webhookUrl}</p>
+              )}
+            </div>
+
+            <div>
+              <label
+                htmlFor="set-pg-secret"
+                className="block text-xs font-medium text-slate-300 mb-1.5"
+              >
+                Secret / API Key
+              </label>
+              <div className="relative">
+                <input
+                  id="set-pg-secret"
+                  type={showGatewaySecret ? 'text' : 'password'}
+                  value={paymentGateway.secretKey}
+                  onChange={(e) =>
+                    setPaymentGateway({ ...paymentGateway, secretKey: e.target.value })
+                  }
+                  placeholder="Stored locally in admin browser"
+                  className="w-full pl-3.5 pr-9 py-2 text-sm font-mono bg-[#060911] border border-slate-800 rounded-lg text-white placeholder:text-slate-500 focus:outline-none focus:border-[#3B82F6]"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowGatewaySecret((v) => !v)}
+                  aria-label={showGatewaySecret ? 'Hide secret key' : 'Show secret key'}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
+                >
+                  {showGatewaySecret ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {subSettingsErrors.general && (
+            <p className="text-xs text-rose-400">{subSettingsErrors.general}</p>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-800/80">
+            <div className="text-xs text-emerald-400">
+              {subSavedToast && (
+                <span className="inline-flex items-center gap-1.5">
+                  <Check className="w-3.5 h-3.5" />
+                  {subSavedToast}
+                </span>
+              )}
+            </div>
+            <button
+              type="submit"
+              disabled={isSavingSubSettings}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white cursor-pointer disabled:opacity-60 whitespace-nowrap shrink-0"
+            >
+              {isSavingSubSettings ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Save className="w-3.5 h-3.5" />
+              )}
+              {isSavingSubSettings
+                ? 'Saving Settings...'
+                : 'Save Renewal, Alert & Integration Settings'}
             </button>
           </div>
         </div>

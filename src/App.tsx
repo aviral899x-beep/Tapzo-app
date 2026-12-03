@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   BarChart3,
   Bell,
+  CreditCard,
   Layers,
   LayoutGrid,
   Loader2,
@@ -16,48 +17,73 @@ import {
   Smartphone,
   X,
 } from 'lucide-react';
-import { PhoneSimulatorModal } from './PhoneSimulatorModal';
-import { qrService } from './qrService';
-import { checkSupabaseConnection, SupabaseHealthStatus } from './supabaseClient';
+import { PhoneSimulatorModal } from './components/PhoneSimulatorModal';
+import { DEFAULT_CUSTOMIZATION, qrService } from './services/qrService';
+import { checkSupabaseConnection, SupabaseHealthStatus } from './services/supabaseClient';
 import {
   AlertEventLog,
   AppRoute,
   AppSettings,
+  CardBillingType,
+  CardTemplatePlacement,
   DynamicQR,
   NotificationSettings,
   QRBatch,
   QRCustomization,
   QRMode,
+  RenewalNotification,
+  RenewalPlanKey,
   ScanLog,
 } from './types/qr';
-import { buildAlertMailtoHref, getTierLabel } from './notifications';
-import { AnalyticsView } from './AnalyticsView';
-import { BulkBatchView } from './BulkBatchView';
-import { DashboardView } from './DashboardView';
-import { PrintStudioView } from './PrintStudioView';
-import { PublicScanView } from './PublicScanView';
-import { QRStudioView } from './QRStudioView';
-import { SettingsView } from './SettingsView';
+import {
+  DEFAULT_CARD_PLACEMENT,
+  TemplateImageInfo,
+} from './utils/cardTemplateRenderer';
+import { buildAlertMailtoHref, getTierLabel } from './utils/notifications';
+import { AnalyticsView } from './views/AnalyticsView';
+import { BulkBatchView } from './views/BulkBatchView';
+import { CardStudioView } from './views/CardStudioView';
+import { DashboardView } from './views/DashboardView';
+import { MyCardsView } from './views/MyCardsView';
+import { PrintStudioView } from './views/PrintStudioView';
+import { PublicScanView } from './views/PublicScanView';
+import { QRStudioView } from './views/QRStudioView';
+import { SettingsView } from './views/SettingsView';
 
 function parseRouteFromLocation(): AppRoute {
   const path = window.location.pathname;
+  if (/^\/my-cards\/?$/i.test(path)) {
+    return { view: 'my-cards' };
+  }
   const pathMatch = path.match(/^\/q\/([a-zA-Z0-9_-]+)\/?$/);
   if (pathMatch && pathMatch[1]) {
     return { view: 'public-scan', slug: pathMatch[1] };
   }
 
   const hash = window.location.hash || '';
+  if (/^#\/?my-cards\/?$/i.test(hash)) {
+    return { view: 'my-cards' };
+  }
   const hashMatch = hash.match(/^#\/?q\/([a-zA-Z0-9_-]+)\/?$/);
   if (hashMatch && hashMatch[1]) {
     return { view: 'public-scan', slug: hashMatch[1] };
   }
 
-  const querySlug = new URLSearchParams(window.location.search).get('slug')?.trim();
+  const params = new URLSearchParams(window.location.search);
+  const queryView = params.get('view')?.trim().toLowerCase();
+  if (queryView === 'my-cards') {
+    return { view: 'my-cards' };
+  }
+  const querySlug = params.get('slug')?.trim();
   if (querySlug && /^[a-zA-Z0-9_-]+$/.test(querySlug)) {
     return { view: 'public-scan', slug: querySlug };
   }
 
   return { view: 'dashboard' };
+}
+
+function isStandalonePublicRoute(r: AppRoute): boolean {
+  return r.view === 'public-scan' || r.view === 'my-cards';
 }
 
 export default function App() {
@@ -69,7 +95,7 @@ export default function App() {
   const [alerts, setAlerts] = useState<AlertEventLog[]>(() => qrService.getAlerts());
 
   const [isInitialLoading, setIsInitialLoading] = useState<boolean>(
-    () => parseRouteFromLocation().view !== 'public-scan'
+    () => !isStandalonePublicRoute(parseRouteFromLocation())
   );
   const [isSyncing, setIsSyncing] = useState(false);
   const [isRealtimeLive, setIsRealtimeLive] = useState(false);
@@ -86,6 +112,13 @@ export default function App() {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [simulatorQrId, setSimulatorQrId] = useState<string | null>(null);
   const [liveAlertBanner, setLiveAlertBanner] = useState<AlertEventLog | null>(null);
+  const [cardStudioTemplate, setCardStudioTemplate] = useState<TemplateImageInfo | null>(null);
+  const [cardStudioPlacement, setCardStudioPlacement] = useState<CardTemplatePlacement>(
+    () => ({ ...DEFAULT_CARD_PLACEMENT })
+  );
+  const [cardStudioQrIds, setCardStudioQrIds] = useState<string[]>([]);
+  const [cardStudioBatchName, setCardStudioBatchName] = useState<string>('');
+  const [cardStudioSavedTemplateId, setCardStudioSavedTemplateId] = useState<string | null>(null);
   const hasLoadedConsoleRef = useRef(false);
   const realtimeSyncTimerRef = useRef<number | null>(null);
 
@@ -128,13 +161,13 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (route.view !== 'public-scan' && !hasLoadedConsoleRef.current) {
+    if (!isStandalonePublicRoute(route) && !hasLoadedConsoleRef.current) {
       refreshData();
     }
-  }, [route.view, refreshData]);
+  }, [route, refreshData]);
 
   useEffect(() => {
-    if (route.view === 'public-scan') return;
+    if (isStandalonePublicRoute(route)) return;
 
     const scheduleFullRefresh = () => {
       if (realtimeSyncTimerRef.current) {
@@ -223,6 +256,10 @@ export default function App() {
       if (window.location.pathname !== targetPath || window.location.search || window.location.hash) {
         window.history.pushState({}, '', targetPath);
       }
+    } else if (next.view === 'my-cards') {
+      if (window.location.pathname !== '/my-cards' || window.location.search || window.location.hash) {
+        window.history.pushState({}, '', '/my-cards');
+      }
     } else if (window.location.pathname !== '/' || window.location.search || window.location.hash) {
       window.history.pushState({}, '', '/');
     }
@@ -238,6 +275,16 @@ export default function App() {
     [qrs, simulatorQrId]
   );
 
+  const syncLocalSummary = (nextQrs: DynamicQR[]) => {
+    setLiveSummary({
+      totalQrs: nextQrs.length,
+      activeQrs: nextQrs.filter((q) => q.status === 'ACTIVE').length,
+      pausedQrs: nextQrs.filter((q) => q.status === 'PAUSED').length,
+      totalScans: nextQrs.reduce((sum, q) => sum + (q.scanCount || 0), 0),
+      syncedAt: new Date().toISOString(),
+    });
+  };
+
   const handleSaveQR = async (
     data: Omit<DynamicQR, 'id' | 'slug' | 'scanCount' | 'createdAt' | 'updatedAt'> & {
       slug?: string;
@@ -248,6 +295,14 @@ export default function App() {
       const saved = editId
         ? (await qrService.updateQR(editId, data)) || (await qrService.createQR(data))
         : await qrService.createQR(data);
+      setQrs((prev) => {
+        const exists = prev.some((q) => q.id === saved.id);
+        const next = exists
+          ? prev.map((q) => (q.id === saved.id ? saved : q))
+          : [saved, ...prev];
+        syncLocalSummary(next);
+        return next;
+      });
       await refreshData();
       if (!editId) {
         setRoute({ view: 'studio', editId: saved.id });
@@ -262,6 +317,13 @@ export default function App() {
   const handleDuplicateQR = async (id: string) => {
     try {
       const cloned = await qrService.duplicateQR(id);
+      if (cloned) {
+        setQrs((prev) => {
+          const next = [cloned, ...prev];
+          syncLocalSummary(next);
+          return next;
+        });
+      }
       await refreshData();
       if (cloned) {
         navigate({ view: 'studio', editId: cloned.id });
@@ -289,7 +351,14 @@ export default function App() {
     }
   ) => {
     try {
-      await qrService.quickAssignQR(id, payload);
+      const updated = await qrService.quickAssignQR(id, payload);
+      if (updated) {
+        setQrs((prev) => {
+          const next = prev.map((q) => (q.id === id ? updated : q));
+          syncLocalSummary(next);
+          return next;
+        });
+      }
       await refreshData();
     } catch (err) {
       setDbErrorToast(
@@ -300,7 +369,14 @@ export default function App() {
 
   const handleToggleStatus = async (id: string) => {
     try {
-      await qrService.toggleStatus(id);
+      const updated = await qrService.toggleStatus(id);
+      if (updated) {
+        setQrs((prev) => {
+          const next = prev.map((q) => (q.id === id ? updated : q));
+          syncLocalSummary(next);
+          return next;
+        });
+      }
       await refreshData();
     } catch (err) {
       setDbErrorToast(
@@ -309,9 +385,30 @@ export default function App() {
     }
   };
 
+  const handleUpdateQrNote = async (id: string, note: string) => {
+    try {
+      const updated = await qrService.updateQRNote(id, note);
+      if (!updated) {
+        throw new Error('QR record was not found in Supabase.');
+      }
+      setQrs((prev) => prev.map((q) => (q.id === id ? updated : q)));
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Failed to save QR note in Supabase.';
+      setDbErrorToast(message);
+      throw err instanceof Error ? err : new Error(message);
+    }
+  };
+
   const handleDeleteQR = async (id: string) => {
     try {
       await qrService.deleteQR(id);
+      setQrs((prev) => {
+        const next = prev.filter((q) => q.id !== id);
+        syncLocalSummary(next);
+        return next;
+      });
+      setScans((prev) => prev.filter((s) => s.qrId !== id));
       await refreshData();
     } catch (err) {
       setDbErrorToast(
@@ -323,6 +420,12 @@ export default function App() {
   const handleDeleteBatch = async (batchId: string) => {
     try {
       await qrService.deleteBatch(batchId, true);
+      setBatches((prev) => prev.filter((b) => b.id !== batchId));
+      setQrs((prev) => {
+        const next = prev.filter((q) => q.batchId !== batchId);
+        syncLocalSummary(next);
+        return next;
+      });
       await refreshData();
     } catch (err) {
       setDbErrorToast(
@@ -336,6 +439,8 @@ export default function App() {
     count: number;
     defaultMode: QRMode;
     customization: QRCustomization;
+    cardType?: CardBillingType;
+    note?: string;
   }) => {
     try {
       const res = await qrService.createBulkBatch(params);
@@ -349,23 +454,173 @@ export default function App() {
     }
   };
 
+  const handleGenerateCardBatch = async (params: {
+    batchName: string;
+    count: number;
+    defaultMode: QRMode;
+    note?: string;
+    includeSlugLabel: boolean;
+  }): Promise<{ batchName: string; createdQrs: DynamicQR[] } | null> => {
+    try {
+      const res = await qrService.createBulkBatch({
+        batchName: params.batchName,
+        count: params.count,
+        defaultMode: params.defaultMode,
+        note: params.note,
+        customization: {
+          ...DEFAULT_CUSTOMIZATION,
+          includePermanentSlug: params.includeSlugLabel,
+        },
+      });
+      setQrs((prev) => {
+        const next = [...res.createdQrs, ...prev];
+        syncLocalSummary(next);
+        return next;
+      });
+      await refreshData();
+      return {
+        batchName: res.batch.name,
+        createdQrs: res.createdQrs,
+      };
+    } catch (err) {
+      setDbErrorToast(
+        err instanceof Error ? err.message : 'Failed to generate Card Studio batch in Supabase.'
+      );
+      return null;
+    }
+  };
+
   const unreadAlertCount = useMemo(
     () => alerts.filter((a) => !a.read).length,
     [alerts]
   );
 
-  const handleSaveSettings = (next: AppSettings) => {
-    const saved = qrService.saveSettings(next);
-    setSettings(saved);
+  const handleSaveSettings = async (next: AppSettings) => {
+    try {
+      const saved = await qrService.saveSettingsAsync(next);
+      setSettings(saved);
+    } catch (err) {
+      setSettings(qrService.getSettings());
+      setDbErrorToast(
+        err instanceof Error ? err.message : 'Failed to sync settings to Supabase.'
+      );
+      throw err;
+    }
   };
 
   const handleUpdateNotifications = useCallback((nextNotif: NotificationSettings) => {
-    const saved = qrService.saveSettings({
+    const next = {
       ...qrService.getSettings(),
       notifications: nextNotif,
-    });
+    };
+    const saved = qrService.saveSettings(next);
     setSettings(saved);
+    void qrService.saveSettingsAsync(saved).catch(() => {
+      // Local settings remain saved even if Supabase sync is transiently unavailable
+    });
   }, []);
+
+  const handleExtendValidity = async (
+    qrId: string,
+    spec: {
+      planKey?: RenewalPlanKey;
+      months?: number;
+      days?: number;
+      customDateIso?: string;
+    }
+  ) => {
+    try {
+      const updated = await qrService.extendQrValidity(qrId, spec);
+      if (updated) {
+        setQrs((prev) => {
+          const next = prev.map((q) => (q.id === qrId ? updated : q));
+          syncLocalSummary(next);
+          return next;
+        });
+      }
+      await refreshData();
+    } catch (err) {
+      setDbErrorToast(
+        err instanceof Error ? err.message : 'Failed to update subscription validity in Supabase.'
+      );
+    }
+  };
+
+  const handleApproveRenewalNotification = async (
+    qrId: string,
+    notificationId: string
+  ): Promise<{ qr: DynamicQR; notification: RenewalNotification } | null> => {
+    try {
+      const result = await qrService.approveRenewalNotification(qrId, notificationId);
+      setQrs((prev) => {
+        const next = prev.map((q) => (q.id === qrId ? result.qr : q));
+        syncLocalSummary(next);
+        return next;
+      });
+      await refreshData();
+      return result;
+    } catch (err) {
+      setDbErrorToast(
+        err instanceof Error ? err.message : 'Failed to approve renewal request in Supabase.'
+      );
+      return null;
+    }
+  };
+
+  const handleResetClientPin = async (qrId: string, newPin: string): Promise<void> => {
+    try {
+      const updated = await qrService.resetClientPinByAdmin(qrId, newPin);
+      if (updated) {
+        setQrs((prev) => prev.map((q) => (q.id === updated.id ? updated : q)));
+      }
+      await refreshData();
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Failed to update client PIN in Supabase.';
+      setDbErrorToast(msg);
+      throw err instanceof Error ? err : new Error(msg);
+    }
+  };
+
+  const handleBulkPauseQRs = async (ids: string[]): Promise<void> => {
+    try {
+      await qrService.bulkPauseQRs(ids);
+      await refreshData();
+    } catch (err) {
+      setDbErrorToast(
+        err instanceof Error ? err.message : 'Failed to pause selected QRs in Supabase.'
+      );
+    }
+  };
+
+  const handleBulkExtendQRs = async (ids: string[]): Promise<void> => {
+    try {
+      await qrService.bulkExtendQRs(ids, 1);
+      await refreshData();
+    } catch (err) {
+      setDbErrorToast(
+        err instanceof Error ? err.message : 'Failed to extend selected QRs in Supabase.'
+      );
+    }
+  };
+
+  const handleBulkDeleteQRs = async (ids: string[]): Promise<void> => {
+    try {
+      await qrService.bulkDeleteQRs(ids);
+      const idSet = new Set(ids);
+      setQrs((prev) => {
+        const next = prev.filter((q) => !idSet.has(q.id));
+        syncLocalSummary(next);
+        return next;
+      });
+      setScans((prev) => prev.filter((s) => !idSet.has(s.qrId)));
+      await refreshData();
+    } catch (err) {
+      setDbErrorToast(
+        err instanceof Error ? err.message : 'Failed to delete selected QRs from Supabase.'
+      );
+    }
+  };
 
   const handleSyncAlertsFromLogs = useCallback(() => {
     const prevIds = new Set(qrService.getAlerts().map((a) => a.id));
@@ -424,8 +679,18 @@ export default function App() {
   if (route.view === 'public-scan') {
     return (
       <PublicScanView
+        key={route.slug}
         slug={route.slug}
         onScanRecorded={handlePublicScanRecorded}
+        onOpenMyCards={() => navigate({ view: 'my-cards' })}
+      />
+    );
+  }
+
+  if (route.view === 'my-cards') {
+    return (
+      <MyCardsView
+        onOpenCard={(slug) => navigate({ view: 'public-scan', slug })}
       />
     );
   }
@@ -461,6 +726,12 @@ export default function App() {
       onClick: () => navigate({ view: 'print-studio' }),
     },
     {
+      id: 'card-studio',
+      label: 'Card Studio',
+      icon: CreditCard,
+      onClick: () => navigate({ view: 'card-studio' }),
+    },
+    {
       id: 'analytics',
       label: 'Scan Analytics',
       icon: BarChart3,
@@ -486,6 +757,8 @@ export default function App() {
         return 'Bulk Batches / Slug Minting';
       case 'print-studio':
         return 'Print Studio / CR80 & A4 Card Sheets';
+      case 'card-studio':
+        return 'Card Studio / Custom Template Deck';
       case 'analytics':
         return 'Analytics / Scan Performance & Logs';
       case 'settings':
@@ -701,6 +974,12 @@ export default function App() {
               onQuickAssignQR={handleQuickAssignQR}
               onToggleStatus={handleToggleStatus}
               onDeleteQR={handleDeleteQR}
+              onExtendValidity={handleExtendValidity}
+              onApproveRenewalNotification={handleApproveRenewalNotification}
+              onResetClientPin={handleResetClientPin}
+              onBulkPauseQRs={handleBulkPauseQRs}
+              onBulkExtendQRs={handleBulkExtendQRs}
+              onBulkDeleteQRs={handleBulkDeleteQRs}
               onSimulateScan={(qr) => setSimulatorQrId(qr.id)}
               onViewAnalytics={(qrId) => navigate({ view: 'analytics', filterQrId: qrId })}
               onOpenPrintStudio={(qrIds) =>
@@ -714,10 +993,13 @@ export default function App() {
             <QRStudioView
               key={route.editId || 'new'}
               existingQr={editingQr}
+              allQrs={qrs}
               allSlugs={allSlugs}
               settings={settings}
               onSave={handleSaveQR}
               onDuplicateQR={handleDuplicateQR}
+              onUpdateNote={handleUpdateQrNote}
+              onSelectEditQr={(id) => navigate({ view: 'studio', editId: id })}
               onCancel={() => navigate({ view: 'dashboard' })}
               onSimulateScan={(qr) => {
                 if (qr.id && qr.id !== 'draft') {
@@ -755,7 +1037,28 @@ export default function App() {
               initialQrIds={route.initialQrIds}
               initialBatchId={route.initialBatchId}
               onEditQR={(id) => navigate({ view: 'studio', editId: id })}
+              onUpdateNote={handleUpdateQrNote}
               onOpenSettings={() => navigate({ view: 'settings' })}
+            />
+          )}
+
+          {route.view === 'card-studio' && (
+            <CardStudioView
+              qrs={qrs}
+              settings={settings}
+              template={cardStudioTemplate}
+              placement={cardStudioPlacement}
+              activeSavedTemplateId={cardStudioSavedTemplateId}
+              generatedQrIds={cardStudioQrIds}
+              generatedBatchName={cardStudioBatchName}
+              onTemplateChange={setCardStudioTemplate}
+              onPlacementChange={setCardStudioPlacement}
+              onActiveSavedTemplateIdChange={setCardStudioSavedTemplateId}
+              onGeneratedDeckChange={(qrIds, name) => {
+                setCardStudioQrIds(qrIds);
+                setCardStudioBatchName(name);
+              }}
+              onGenerateCardBatch={handleGenerateCardBatch}
             />
           )}
 

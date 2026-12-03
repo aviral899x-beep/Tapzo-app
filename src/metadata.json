@@ -1,0 +1,6 @@
+{
+  "name": "TAPZO — Dynamic QR & Smart Card Platform",
+  "description": "Enterprise Unlimited Dynamic QR Code & Smart NFC/QR Business Card Management Platform with live resolver, print-ready SVG/PNG export, bulk batch generator, and scan analytics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

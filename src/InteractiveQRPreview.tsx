@@ -25,14 +25,14 @@ import {
   QREyeShape,
   QRGradientType,
   QRModuleShape,
-} from './types/qr';
-import { serializeQrStyleJson } from './qrService';
-import { downloadQRPng, downloadQRSvg, resolveQRStyle } from './qrExport';
+} from '../types/qr';
+import { serializeQrStyleJson } from '../services/qrService';
+import { downloadQRPng, downloadQRSvg, resolveQRStyle } from '../utils/qrExport';
 import {
   getBackdropAdjustedContrast,
   getHexContrastRatio,
   isSafeImageSrc,
-} from './validation';
+} from '../utils/validation';
 import { QRCodeGraphic } from './QRCodeGraphic';
 
 interface InteractiveQRPreviewProps {
@@ -330,6 +330,8 @@ export const InteractiveQRPreview: React.FC<InteractiveQRPreviewProps> = ({
               qrStyleJson={liveQrStyleJson}
               size={212}
               fallbackCaption={defaultCaption}
+              slug={slug}
+              includeSlug={style.includePermanentSlug}
             />
           </div>
 
@@ -338,7 +340,7 @@ export const InteractiveQRPreview: React.FC<InteractiveQRPreviewProps> = ({
               surfacePreset === 'paper' ? 'text-slate-600' : 'text-slate-300'
             }`}
           >
-            <span>{slug}</span>
+            <span>{style.includePermanentSlug ? 'With Slug' : 'Without Slug'}</span>
             <span aria-hidden="true">·</span>
             <span>ECC {style.effectiveEcc}</span>
             <span aria-hidden="true">·</span>
@@ -394,11 +396,49 @@ export const InteractiveQRPreview: React.FC<InteractiveQRPreviewProps> = ({
           <div className="font-mono text-xs text-slate-200 break-all">{resolverUrl}</div>
         </div>
 
+        {/* Include Permanent Slug Toggle for Preview & Export */}
+        <div className="p-3 rounded-lg bg-[#0B0F19] border border-slate-800 flex flex-wrap items-center justify-between gap-2.5">
+          <div>
+            <div className="text-xs font-medium text-slate-200">Include Permanent Slug</div>
+            <div className="text-[11px] text-slate-500">
+              {style.includePermanentSlug
+                ? `Renders "${slug}" outside QR quiet zone`
+                : 'Exports QR cleanly without slug label'}
+            </div>
+          </div>
+          <div className="inline-flex items-center p-0.5 bg-[#060911] border border-slate-800 rounded-lg">
+            <button
+              type="button"
+              onClick={() => update({ includePermanentSlug: true })}
+              className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors cursor-pointer ${
+                style.includePermanentSlug
+                  ? 'bg-[#2563EB] text-white'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              With Slug
+            </button>
+            <button
+              type="button"
+              onClick={() => update({ includePermanentSlug: false })}
+              className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors cursor-pointer ${
+                !style.includePermanentSlug
+                  ? 'bg-[#2563EB] text-white'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              Without Slug
+            </button>
+          </div>
+        </div>
+
         <div className="grid grid-cols-2 gap-2.5">
           <button
             type="button"
             onClick={() =>
-              downloadQRSvg(resolverUrl, customization, slug, defaultCaption, liveQrStyleJson)
+              downloadQRSvg(resolverUrl, customization, slug, defaultCaption, liveQrStyleJson, {
+                includeSlug: style.includePermanentSlug,
+              })
             }
             className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border border-slate-700 bg-[#0B0F19] hover:border-blue-500/50 text-slate-200 transition-colors cursor-pointer"
           >
@@ -408,7 +448,15 @@ export const InteractiveQRPreview: React.FC<InteractiveQRPreviewProps> = ({
           <button
             type="button"
             onClick={() =>
-              downloadQRPng(resolverUrl, customization, slug, 1600, defaultCaption, liveQrStyleJson)
+              downloadQRPng(
+                resolverUrl,
+                customization,
+                slug,
+                1600,
+                defaultCaption,
+                liveQrStyleJson,
+                { includeSlug: style.includePermanentSlug }
+              )
             }
             className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white transition-colors cursor-pointer"
           >

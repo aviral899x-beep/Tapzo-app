@@ -10,7 +10,7 @@ import {
   QREyeShape,
   QRGradientType,
   QRModuleShape,
-} from './types/qr';
+} from '../types/qr';
 import { isSafeImageSrc } from './validation';
 
 export interface ResolvedQRStyle {
@@ -38,6 +38,24 @@ export interface ResolvedQRStyle {
   ringColor: string;
   showCaption: boolean;
   captionText: string;
+  includePermanentSlug: boolean;
+}
+
+export interface QRExportOptions {
+  slug?: string;
+  includeSlug?: boolean;
+}
+
+export interface QRFooterLine {
+  text: string;
+  kind: 'caption' | 'watermark' | 'slug';
+  y: number;
+  fontSize: number;
+}
+
+export interface QRFooterLayout {
+  footerUnits: number;
+  lines: QRFooterLine[];
 }
 
 export function parseQRStyleJson(qrStyleJson?: string | null): Partial<QRCustomization> {
@@ -130,6 +148,7 @@ export function resolveQRStyle(
 
   const showCaption = Boolean(merged.showCaption);
   const captionText = (merged.captionText ?? fallbackCaption).trim();
+  const includePermanentSlug = merged.includePermanentSlug !== false;
 
   return {
     fgColor,
@@ -156,6 +175,97 @@ export function resolveQRStyle(
     ringColor,
     showCaption,
     captionText,
+    includePermanentSlug,
+  };
+}
+
+export function computeQRFooterLayout(
+  count: number,
+  totalWidth: number,
+  style: ResolvedQRStyle,
+  slug?: string,
+  includeSlugOverride?: boolean
+): QRFooterLayout {
+  const rawLines: Array<{ text: string; kind: 'caption' | 'watermark' | 'slug' }> = [];
+
+  if (style.showCaption && style.captionText) {
+    rawLines.push({ text: style.captionText, kind: 'caption' });
+  }
+  if (style.watermarkTag) {
+    rawLines.push({ text: style.watermarkTag, kind: 'watermark' });
+  }
+
+  const includeSlug =
+    includeSlugOverride !== undefined ? includeSlugOverride : style.includePermanentSlug;
+  const cleanSlug = (slug || '').trim();
+  if (includeSlug && cleanSlug) {
+    rawLines.push({ text: cleanSlug, kind: 'slug' });
+  }
+
+  if (rawLines.length === 0) {
+    return { footerUnits: 0, lines: [] };
+  }
+
+  if (rawLines.length === 1) {
+    const item = rawLines[0];
+    const isSlugOnly = item.kind === 'slug';
+    const footerUnits = isSlugOnly
+      ? Math.max(4.8, Math.round(count * 0.15 * 10) / 10)
+      : Math.max(5.5, Math.round(count * 0.17 * 10) / 10);
+    const fontSize = isSlugOnly
+      ? Math.max(1.5, footerUnits * 0.42)
+      : Math.max(1.4, footerUnits * 0.36);
+    return {
+      footerUnits,
+      lines: [
+        {
+          ...item,
+          y: totalWidth + footerUnits * (isSlugOnly ? 0.48 : 0.44),
+          fontSize,
+        },
+      ],
+    };
+  }
+
+  if (rawLines.length === 2) {
+    const footerUnits = Math.max(7.6, Math.round(count * 0.23 * 10) / 10);
+    return {
+      footerUnits,
+      lines: [
+        {
+          ...rawLines[0],
+          y: totalWidth + footerUnits * 0.3,
+          fontSize: Math.max(1.35, footerUnits * (rawLines[0].kind === 'caption' ? 0.26 : 0.23)),
+        },
+        {
+          ...rawLines[1],
+          y: totalWidth + footerUnits * 0.72,
+          fontSize: Math.max(1.25, footerUnits * 0.22),
+        },
+      ],
+    };
+  }
+
+  const footerUnits = Math.max(10.2, Math.round(count * 0.31 * 10) / 10);
+  return {
+    footerUnits,
+    lines: [
+      {
+        ...rawLines[0],
+        y: totalWidth + footerUnits * 0.22,
+        fontSize: Math.max(1.3, footerUnits * 0.2),
+      },
+      {
+        ...rawLines[1],
+        y: totalWidth + footerUnits * 0.52,
+        fontSize: Math.max(1.1, footerUnits * 0.16),
+      },
+      {
+        ...rawLines[2],
+        y: totalWidth + footerUnits * 0.81,
+        fontSize: Math.max(1.2, footerUnits * 0.17),
+      },
+    ],
   };
 }
 
@@ -258,7 +368,8 @@ export function buildQRSvgString(
   customization: QRCustomization,
   pixelSize = 1024,
   fallbackCaption = '',
-  qrStyleJson?: string | null
+  qrStyleJson?: string | null,
+  options?: QRExportOptions
 ): string {
   const style = resolveQRStyle(customization, fallbackCaption, qrStyleJson);
   const qr = QRCode.create(value || 'https://tapzo.in', {
@@ -269,8 +380,14 @@ export function buildQRSvgString(
   const count = modules.size;
   const margin = 4;
   const totalWidth = count + margin * 2;
-  const hasFooter = (style.showCaption && Boolean(style.captionText)) || Boolean(style.watermarkTag);
-  const captionUnits = hasFooter ? Math.max(5.5, Math.round(count * 0.17)) : 0;
+  const footerLayout = computeQRFooterLayout(
+    count,
+    totalWidth,
+    style,
+    options?.slug,
+    options?.includeSlug
+  );
+  const captionUnits = footerLayout.footerUnits;
   const totalHeight = totalWidth + captionUnits;
 
   const fg = escapeXmlAttr(style.fgColor);
@@ -408,17 +525,18 @@ export function buildQRSvgString(
   }
 
   let footerMarkup = '';
-  if (captionUnits > 0) {
-    const mainText = style.showCaption && style.captionText ? style.captionText : style.watermarkTag;
-    const subTag =
-      style.showCaption && style.captionText && style.watermarkTag ? style.watermarkTag : '';
-    const fontSize = Math.max(1.4, captionUnits * 0.36);
-    const textY = subTag ? totalWidth + captionUnits * 0.26 : totalWidth + captionUnits * 0.42;
-
-    footerMarkup = `<text x="${totalWidth / 2}" y="${textY}" text-anchor="middle" dominant-baseline="middle" fill="${fg}" font-family="'Plus Jakarta Sans', system-ui, sans-serif" font-weight="700" font-size="${fontSize}">${escapeXmlText(mainText)}</text>`;
-    if (subTag) {
-      footerMarkup += `<text x="${totalWidth / 2}" y="${totalWidth + captionUnits * 0.68}" text-anchor="middle" dominant-baseline="middle" fill="${eyeCol}" opacity="0.72" font-family="'JetBrains Mono', monospace" font-weight="600" font-size="${fontSize * 0.68}" letter-spacing="0.06em">${escapeXmlText(subTag)}</text>`;
-    }
+  if (footerLayout.lines.length > 0) {
+    footerMarkup = footerLayout.lines
+      .map((line) => {
+        if (line.kind === 'caption') {
+          return `<text x="${totalWidth / 2}" y="${line.y}" text-anchor="middle" dominant-baseline="middle" fill="${fg}" font-family="'Plus Jakarta Sans', system-ui, sans-serif" font-weight="700" font-size="${line.fontSize}">${escapeXmlText(line.text)}</text>`;
+        }
+        if (line.kind === 'watermark') {
+          return `<text x="${totalWidth / 2}" y="${line.y}" text-anchor="middle" dominant-baseline="middle" fill="${eyeCol}" opacity="0.72" font-family="'JetBrains Mono', monospace" font-weight="600" font-size="${line.fontSize}" letter-spacing="0.06em">${escapeXmlText(line.text)}</text>`;
+        }
+        return `<text x="${totalWidth / 2}" y="${line.y}" text-anchor="middle" dominant-baseline="middle" fill="${fg}" opacity="0.9" font-family="'JetBrains Mono', monospace" font-weight="700" font-size="${line.fontSize}" letter-spacing="0.06em">${escapeXmlText(line.text)}</text>`;
+      })
+      .join('');
   }
 
   const moduleFill = style.themeMode === 'brand_gradient' ? `url(#${gradId})` : fg;
@@ -442,9 +560,13 @@ export function downloadQRSvg(
   customization: QRCustomization,
   slug: string,
   fallbackCaption = '',
-  qrStyleJson?: string | null
+  qrStyleJson?: string | null,
+  options?: { includeSlug?: boolean }
 ): void {
-  const svgString = buildQRSvgString(value, customization, 1024, fallbackCaption, qrStyleJson);
+  const svgString = buildQRSvgString(value, customization, 1024, fallbackCaption, qrStyleJson, {
+    slug,
+    includeSlug: options?.includeSlug,
+  });
   const blob = new Blob([svgString], { type: 'image/svg+xml;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -582,7 +704,8 @@ export async function buildQRPngBlob(
   customization: QRCustomization,
   resolution = 1600,
   fallbackCaption = '',
-  qrStyleJson?: string | null
+  qrStyleJson?: string | null,
+  options?: QRExportOptions
 ): Promise<Blob | null> {
   const style = resolveQRStyle(customization, fallbackCaption, qrStyleJson);
   const qr = QRCode.create(value || 'https://tapzo.in', {
@@ -593,8 +716,14 @@ export async function buildQRPngBlob(
   const count = modules.size;
   const margin = 4;
   const totalWidth = count + margin * 2;
-  const hasFooter = (style.showCaption && Boolean(style.captionText)) || Boolean(style.watermarkTag);
-  const captionUnits = hasFooter ? Math.max(5.5, Math.round(count * 0.17)) : 0;
+  const footerLayout = computeQRFooterLayout(
+    count,
+    totalWidth,
+    style,
+    options?.slug,
+    options?.includeSlug
+  );
+  const captionUnits = footerLayout.footerUnits;
   const totalHeight = totalWidth + captionUnits;
 
   const canvas = document.createElement('canvas');
@@ -800,26 +929,28 @@ export async function buildQRPngBlob(
     }
   }
 
-  // Caption & Watermark Footer
-  if (captionUnits > 0) {
-    const mainText = style.showCaption && style.captionText ? style.captionText : style.watermarkTag;
-    const subTag =
-      style.showCaption && style.captionText && style.watermarkTag ? style.watermarkTag : '';
-    const fontSize = Math.max(22, Math.round(captionUnits * unitSize * 0.36));
-    const textY = (subTag ? totalWidth + captionUnits * 0.26 : totalWidth + captionUnits * 0.42) * unitSize;
-
-    ctx.fillStyle = style.fgColor;
-    ctx.font = `700 ${fontSize}px "Plus Jakarta Sans", system-ui, sans-serif`;
+  // Caption, Watermark & Permanent Slug Footer (strictly outside 4-module quiet zone)
+  if (footerLayout.lines.length > 0) {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(mainText, canvas.width / 2, textY);
 
-    if (subTag) {
+    for (const line of footerLayout.lines) {
+      const pxFontSize = Math.max(20, Math.round(line.fontSize * unitSize));
+      const yPx = line.y * unitSize;
       ctx.save();
-      ctx.globalAlpha = 0.72;
-      ctx.fillStyle = style.eyeColor;
-      ctx.font = `600 ${Math.round(fontSize * 0.68)}px "JetBrains Mono", monospace`;
-      ctx.fillText(subTag, canvas.width / 2, (totalWidth + captionUnits * 0.68) * unitSize);
+      if (line.kind === 'caption') {
+        ctx.fillStyle = style.fgColor;
+        ctx.font = `700 ${pxFontSize}px "Plus Jakarta Sans", system-ui, sans-serif`;
+      } else if (line.kind === 'watermark') {
+        ctx.globalAlpha = 0.72;
+        ctx.fillStyle = style.eyeColor;
+        ctx.font = `600 ${pxFontSize}px "JetBrains Mono", monospace`;
+      } else {
+        ctx.globalAlpha = 0.9;
+        ctx.fillStyle = style.fgColor;
+        ctx.font = `700 ${pxFontSize}px "JetBrains Mono", monospace`;
+      }
+      ctx.fillText(line.text, canvas.width / 2, yPx);
       ctx.restore();
     }
   }
@@ -835,14 +966,16 @@ export async function downloadQRPng(
   slug: string,
   resolution = 1600,
   fallbackCaption = '',
-  qrStyleJson?: string | null
+  qrStyleJson?: string | null,
+  options?: { includeSlug?: boolean }
 ): Promise<void> {
   const blob = await buildQRPngBlob(
     value,
     customization,
     resolution,
     fallbackCaption,
-    qrStyleJson
+    qrStyleJson,
+    { slug, includeSlug: options?.includeSlug }
   );
   if (!blob) return;
   const url = URL.createObjectURL(blob);

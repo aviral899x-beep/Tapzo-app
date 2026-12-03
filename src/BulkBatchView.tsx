@@ -10,12 +10,13 @@ import {
   Trash2,
   UserCheck,
 } from 'lucide-react';
-import { ConfirmModal } from './ConfirmModal';
-import { QRCodeGraphic } from './QRCodeGraphic';
-import { QuickAssignModal } from './QuickAssignModal';
-import { DEFAULT_CUSTOMIZATION, qrService } from './qrService';
+import { ConfirmModal } from '../components/ConfirmModal';
+import { QRCodeGraphic } from '../components/QRCodeGraphic';
+import { QuickAssignModal } from '../components/QuickAssignModal';
+import { DEFAULT_CUSTOMIZATION, qrService } from '../services/qrService';
 import {
   AppSettings,
+  CardBillingType,
   DynamicQR,
   FullQRThemeMode,
   QRBatch,
@@ -23,8 +24,8 @@ import {
   QREyeShape,
   QRMode,
   QRModuleShape,
-} from './types/qr';
-import { downloadQRSvg } from './qrExport';
+} from '../types/qr';
+import { downloadQRSvg } from '../utils/qrExport';
 
 interface BulkBatchViewProps {
   batches: QRBatch[];
@@ -35,6 +36,7 @@ interface BulkBatchViewProps {
     count: number;
     defaultMode: QRMode;
     customization: QRCustomization;
+    cardType?: CardBillingType;
   }) => Promise<{ batch: QRBatch; createdQrs: DynamicQR[] } | null>;
   onEditQR: (id: string) => void;
   onQuickAssignQR: (
@@ -73,6 +75,7 @@ export const BulkBatchView: React.FC<BulkBatchViewProps> = ({
   );
   const [count, setCount] = useState(25);
   const [defaultMode, setDefaultMode] = useState<QRMode>('SMART_PROFILE');
+  const [cardType, setCardType] = useState<CardBillingType>('NON_SUBSCRIPTION');
   const [customization, setCustomization] = useState<QRCustomization>({
     ...DEFAULT_CUSTOMIZATION,
   });
@@ -106,6 +109,7 @@ export const BulkBatchView: React.FC<BulkBatchViewProps> = ({
         count: safeCount,
         defaultMode,
         customization,
+        cardType,
       });
       if (res) {
         setSelectedBatchId(res.batch.id);
@@ -202,6 +206,38 @@ export const BulkBatchView: React.FC<BulkBatchViewProps> = ({
               <option value="WHATSAPP">WhatsApp Direct Chat</option>
               <option value="UPI_PAYMENT">UPI Payment Link</option>
             </select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-300 mb-1.5">
+              Card Plan Type
+            </label>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setCardType('NON_SUBSCRIPTION')}
+                className={`px-3 py-2 text-xs font-medium rounded-lg border text-left transition-colors cursor-pointer ${
+                  cardType === 'NON_SUBSCRIPTION'
+                    ? 'bg-[#2563EB]/20 border-[#3B82F6] text-white'
+                    : 'bg-[#060911] border-slate-800 text-slate-400 hover:text-white'
+                }`}
+              >
+                <div className="font-semibold">Non-Subscription Card</div>
+                <div className="text-[11px] opacity-80 mt-0.5">No expiry</div>
+              </button>
+              <button
+                type="button"
+                onClick={() => setCardType('SUBSCRIPTION')}
+                className={`px-3 py-2 text-xs font-medium rounded-lg border text-left transition-colors cursor-pointer ${
+                  cardType === 'SUBSCRIPTION'
+                    ? 'bg-[#2563EB]/20 border-[#3B82F6] text-white'
+                    : 'bg-[#060911] border-slate-800 text-slate-400 hover:text-white'
+                }`}
+              >
+                <div className="font-semibold">Subscription Card</div>
+                <div className="text-[11px] opacity-80 mt-0.5">6 months on activation</div>
+              </button>
+            </div>
           </div>
 
           <div className="grid grid-cols-2 gap-4">

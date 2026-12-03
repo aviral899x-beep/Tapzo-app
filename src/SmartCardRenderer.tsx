@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ArrowUpRight,
   Check,
@@ -7,6 +7,7 @@ import {
   ExternalLink,
   Globe,
   Instagram,
+  KeyRound,
   Linkedin,
   Lock,
   Mail,
@@ -16,14 +17,16 @@ import {
   Phone,
   QrCode,
   ShieldAlert,
+  ShieldCheck,
   Sparkles,
   Tag,
+  UserCheck,
   UserPlus,
   Wallet,
   Youtube,
 } from 'lucide-react';
-import { isQrUnclaimedOrUnassigned } from './qrService';
-import { CardTheme, DynamicQR } from './types/qr';
+import { isQrUnclaimedOrUnassigned } from '../services/qrService';
+import { CardTheme, DynamicQR } from '../types/qr';
 import {
   buildMailtoUrl,
   buildTelUrl,
@@ -32,12 +35,13 @@ import {
   downloadVCard,
   isSafeImageSrc,
   validateUrl,
-} from './validation';
+} from '../utils/validation';
 
 interface SmartCardRendererProps {
   qr: DynamicQR | null | undefined;
   slug: string;
   isPreviewMode?: boolean;
+  footerActions?: React.ReactNode;
 }
 
 const THEME_CONFIG: Record<
@@ -84,10 +88,15 @@ export const SmartCardRenderer: React.FC<SmartCardRendererProps> = ({
   qr,
   slug,
   isPreviewMode = false,
+  footerActions,
 }) => {
   const [imgError, setImgError] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [vcfSaved, setVcfSaved] = useState(false);
+
+  useEffect(() => {
+    setImgError(false);
+  }, [qr?.profile?.avatarUrl]);
 
   const handleCopy = (label: string, value: string) => {
     if (!value) return;
@@ -143,6 +152,105 @@ export const SmartCardRenderer: React.FC<SmartCardRendererProps> = ({
   }
 
   if (isQrUnclaimedOrUnassigned(qr)) {
+    const hasPendingPinSignIn = Boolean(
+      qr.clientSignIn?.clientId &&
+        (qr.clientSignIn.whatsapp || qr.clientSignIn.email) &&
+        qr.clientSignIn.pinHash &&
+        qr.clientSignIn.pinSalt &&
+        qr.clientSignIn.status === 'PENDING_ACTIVATION'
+    );
+
+    if (!hasPendingPinSignIn) {
+      return (
+        <div className="min-h-full bg-[#060911] flex items-center justify-center p-5">
+          <div className="w-full max-w-md bg-[#111827] border border-blue-500/30 rounded-3xl overflow-hidden shadow-2xl shadow-blue-950/50">
+            <div className="bg-gradient-to-br from-[#060911] via-[#0B1530] to-[#1D4ED8] px-6 pt-6 pb-6 border-b border-blue-400/20">
+              <div className="flex items-center justify-between mb-5">
+                <div className="inline-flex items-center gap-2 font-display font-bold text-white text-sm">
+                  <span className="w-7 h-7 rounded-lg bg-gradient-to-br from-[#2563EB] to-[#1D4ED8] border border-blue-400/40 text-white flex items-center justify-center text-xs font-extrabold shadow-md">
+                    T
+                  </span>
+                  TAPZO
+                </div>
+                <span className="px-2.5 py-1 rounded-md bg-white/10 border border-white/20 font-mono text-[11px] text-blue-100">
+                  /q/{qr.slug}
+                </span>
+              </div>
+
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-blue-500/20 border border-blue-400/30 text-[11px] font-medium text-blue-100 mb-3">
+                <ShieldCheck className="w-3.5 h-3.5 text-[#60A5FA]" />
+                Step 1 of 2 · Client Sign-In
+              </div>
+
+              <h1 className="text-xl font-bold text-white font-display leading-snug">
+                Sign In to Activate Your Card
+              </h1>
+              <p className="text-xs text-blue-100/80 mt-1.5 leading-relaxed">
+                New or existing clients sign in with WhatsApp, Email, and a 4-digit PIN first to
+                unlock card activation.
+              </p>
+            </div>
+
+            <div className="p-6 space-y-4">
+              <div className="grid grid-cols-2 gap-1.5 p-1 bg-[#060911] border border-slate-800 rounded-xl text-xs font-semibold">
+                <div className="inline-flex items-center justify-center gap-1.5 py-2 rounded-lg bg-[#2563EB] text-white">
+                  <UserPlus className="w-3.5 h-3.5" />
+                  New Client
+                </div>
+                <div className="inline-flex items-center justify-center gap-1.5 py-2 rounded-lg text-slate-400">
+                  <UserCheck className="w-3.5 h-3.5" />
+                  Existing Client
+                </div>
+              </div>
+
+              <div>
+                <div className="flex items-center gap-1.5 text-xs font-medium text-slate-200 mb-1.5">
+                  <MessageCircle className="w-3.5 h-3.5 text-emerald-400" />
+                  WhatsApp Number *
+                </div>
+                <div className="w-full px-3.5 py-2.5 text-xs bg-[#060911] border border-slate-800 rounded-xl text-slate-500 font-mono">
+                  +91 98201 44510
+                </div>
+              </div>
+
+              <div>
+                <div className="flex items-center gap-1.5 text-xs font-medium text-slate-200 mb-1.5">
+                  <Mail className="w-3.5 h-3.5 text-[#60A5FA]" />
+                  Email *
+                </div>
+                <div className="w-full px-3.5 py-2.5 text-xs bg-[#060911] border border-slate-800 rounded-xl text-slate-500">
+                  name@company.com
+                </div>
+              </div>
+
+              <div>
+                <div className="flex items-center gap-1.5 text-xs font-medium text-slate-200 mb-1.5">
+                  <KeyRound className="w-3.5 h-3.5 text-[#60A5FA]" />
+                  Create 4-Digit PIN *
+                </div>
+                <div className="w-full px-3.5 py-2.5 text-xs bg-[#060911] border border-slate-800 rounded-xl text-slate-500 font-mono">
+                  4-digit PIN (e.g. 4829)
+                </div>
+              </div>
+
+              <div className="w-full inline-flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-[#2563EB] text-white text-sm font-semibold shadow-lg shadow-blue-600/25">
+                <UserCheck className="w-4 h-4" />
+                Continue to Card Setup
+              </div>
+
+              <div className="pt-3 border-t border-slate-800 flex items-center justify-between text-[11px] text-slate-500">
+                <span className="inline-flex items-center gap-1.5">
+                  <Lock className="w-3 h-3 text-[#60A5FA]" />
+                  {isPreviewMode ? 'Sign-In Gate Preview' : 'Required before card setup'}
+                </span>
+                <span className="font-display font-semibold text-slate-400">TAPZO Smart Card</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
     const modePreview = (() => {
       switch (qr.mode) {
         case 'SMART_PROFILE':
@@ -209,7 +317,7 @@ export const SmartCardRenderer: React.FC<SmartCardRendererProps> = ({
 
             <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-blue-500/20 border border-blue-400/30 text-[11px] font-medium text-blue-100 mb-3">
               <Sparkles className="w-3.5 h-3.5 text-[#60A5FA]" />
-              Ready to Activate
+              Step 2 of 2 · Ready to Activate
             </div>
 
             <h1 className="text-xl font-bold text-white font-display leading-snug">
@@ -260,7 +368,7 @@ export const SmartCardRenderer: React.FC<SmartCardRendererProps> = ({
       '';
 
     return (
-      <div className="min-h-full bg-[#060911] flex items-center justify-center p-5">
+      <div className="min-h-full bg-[#060911] flex flex-col items-center justify-center p-5">
         <div className="w-full max-w-md bg-[#111827] border border-blue-500/25 rounded-2xl p-7">
           <div className="flex items-center justify-between mb-6 pb-4 border-b border-slate-800">
             <div className="flex items-center gap-2 font-display font-bold text-white text-sm">
@@ -317,6 +425,7 @@ export const SmartCardRenderer: React.FC<SmartCardRendererProps> = ({
               </a>
             )}
         </div>
+        {footerActions && <div className="w-full max-w-md mt-4">{footerActions}</div>}
       </div>
     );
   }
@@ -324,7 +433,7 @@ export const SmartCardRenderer: React.FC<SmartCardRendererProps> = ({
   if (qr.mode === 'WHATSAPP') {
     const waUrl = buildWhatsAppUrl(qr.whatsapp.phone, qr.whatsapp.message);
     return (
-      <div className="min-h-full bg-[#060911] flex items-center justify-center p-5">
+      <div className="min-h-full bg-[#060911] flex flex-col items-center justify-center p-5">
         <div className="w-full max-w-md bg-[#111827] border border-blue-500/25 rounded-2xl p-7">
           <div className="flex items-center justify-between mb-6 pb-4 border-b border-slate-800">
             <div className="flex items-center gap-2 font-display font-bold text-white text-sm">
@@ -368,6 +477,7 @@ export const SmartCardRenderer: React.FC<SmartCardRendererProps> = ({
             </div>
           )}
         </div>
+        {footerActions && <div className="w-full max-w-md mt-4">{footerActions}</div>}
       </div>
     );
   }
@@ -375,7 +485,7 @@ export const SmartCardRenderer: React.FC<SmartCardRendererProps> = ({
   if (qr.mode === 'UPI_PAYMENT') {
     const upiUrl = buildUpiUrl(qr.upi.upiId, qr.upi.payeeName, qr.upi.amount, qr.upi.note);
     return (
-      <div className="min-h-full bg-[#060911] flex items-center justify-center p-5">
+      <div className="min-h-full bg-[#060911] flex flex-col items-center justify-center p-5">
         <div className="w-full max-w-md bg-[#111827] border border-blue-500/25 rounded-2xl p-7">
           <div className="flex items-center justify-between mb-6 pb-4 border-b border-slate-800">
             <div className="flex items-center gap-2 font-display font-bold text-white text-sm">
@@ -442,6 +552,7 @@ export const SmartCardRenderer: React.FC<SmartCardRendererProps> = ({
             </div>
           )}
         </div>
+        {footerActions && <div className="w-full max-w-md mt-4">{footerActions}</div>}
       </div>
     );
   }
@@ -724,6 +835,7 @@ export const SmartCardRenderer: React.FC<SmartCardRendererProps> = ({
           </div>
         </div>
       </div>
+      {footerActions && <div className="w-full max-w-[420px] mt-4">{footerActions}</div>}
     </div>
   );
 };

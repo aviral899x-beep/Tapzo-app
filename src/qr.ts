@@ -86,6 +86,7 @@ export interface QRCustomization {
   centerRing?: CenterRingStyle;
   showCaption?: boolean;
   captionText?: string;
+  includePermanentSlug?: boolean;
   // Full-QR Theme fields (synced with fullTheme & qr_style_json)
   themeMode?: FullQRThemeMode;
   gradientType?: QRGradientType;
@@ -101,6 +102,83 @@ export interface QRCustomization {
   fullTheme?: FullQRThemeConfig;
 }
 
+export type CardBillingType = 'SUBSCRIPTION' | 'NON_SUBSCRIPTION';
+
+export type RenewalPlanKey = '1_MONTH' | '3_MONTHS' | '6_MONTHS' | '1_YEAR';
+
+export interface RenewalPricing {
+  '1_MONTH': number;
+  '3_MONTHS': number;
+  '6_MONTHS': number;
+  '1_YEAR': number;
+}
+
+export interface AdminProfileSettings {
+  whatsappNumber: string;
+  notificationEmail: string;
+  upiId: string;
+}
+
+export interface WhatsAppApiSettings {
+  enabled: boolean;
+  endpointUrl: string;
+  apiKey: string;
+  senderPhoneId: string;
+}
+
+export interface PaymentGatewaySettings {
+  autoRenewVerificationEnabled: boolean;
+  webhookUrl: string;
+  secretKey: string;
+}
+
+export interface ClientSignInInfo {
+  clientId: string;
+  mode: 'new' | 'existing';
+  whatsapp: string;
+  email: string;
+  pinHash?: string;
+  pinSalt?: string;
+  pinSetAt?: string;
+  signedInAt: string;
+  status: 'PENDING_ACTIVATION' | 'ACTIVATED';
+}
+
+export interface SavedClientRecord {
+  clientId: string;
+  whatsapp: string;
+  email: string;
+  pinHash?: string;
+  pinSalt?: string;
+  pinUpdatedAt?: string;
+  name?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RenewalNotification {
+  id: string;
+  qrId: string;
+  slug: string;
+  cardName: string;
+  clientNameOrEmail: string;
+  clientUpiId?: string;
+  utrNumber: string;
+  planKey: RenewalPlanKey;
+  planLabel: string;
+  price: number;
+  status: 'PENDING' | 'APPROVED';
+  createdAt: string;
+  approvedAt?: string;
+}
+
+export interface PublicRenewalSettings {
+  organizationName: string;
+  adminWhatsapp: string;
+  adminUpiId: string;
+  renewalPricing: RenewalPricing;
+}
+
 export interface DynamicQR {
   id: string;
   slug: string;
@@ -112,8 +190,15 @@ export interface DynamicQR {
   assigned: boolean;
   isClaimed?: boolean;
   claimedAt?: string;
+  cardType?: CardBillingType;
+  validityMonths?: number;
+  activatedAt?: string;
+  expiresAt?: string;
+  clientSignIn?: ClientSignInInfo;
+  renewalRequests?: RenewalNotification[];
   batchId?: string;
   batchName?: string;
+  note?: string;
   profile: SmartProfileData;
   redirect: RedirectData;
   whatsapp: WhatsAppData;
@@ -177,6 +262,11 @@ export interface AppSettings {
   customBaseDomain: string;
   organizationName: string;
   notifications?: NotificationSettings;
+  adminProfile?: AdminProfileSettings;
+  renewalPricing?: RenewalPricing;
+  expiryAlertTemplate?: string;
+  whatsappApi?: WhatsAppApiSettings;
+  paymentGateway?: PaymentGatewaySettings;
 }
 
 export interface TapzoBackupPayload {
@@ -189,9 +279,19 @@ export interface TapzoBackupPayload {
   settings: AppSettings;
 }
 
+export interface PublicClaimClientSignInInput {
+  clientId?: string;
+  mode?: 'new' | 'existing';
+  whatsapp: string;
+  email: string;
+  pinHash?: string;
+  pinSalt?: string;
+}
+
 export type PublicClaimPayload =
   | {
       mode: 'SMART_PROFILE';
+      clientSignIn?: PublicClaimClientSignInInput;
       profile: {
         fullName: string;
         designation: string;
@@ -211,25 +311,52 @@ export type PublicClaimPayload =
     }
   | {
       mode: 'REDIRECT_URL';
+      clientSignIn?: PublicClaimClientSignInInput;
       title: string;
       websiteUrl: string;
     }
   | {
       mode: 'WHATSAPP';
+      clientSignIn?: PublicClaimClientSignInInput;
       name: string;
       whatsappNumber: string;
     }
   | {
       mode: 'UPI_PAYMENT';
+      clientSignIn?: PublicClaimClientSignInInput;
       name: string;
       upiId: string;
     };
+
+export interface CardTemplatePlacement {
+  xPct: number;
+  yPct: number;
+  scalePct: number;
+  includeSlugLabel: boolean;
+  includeQuietPad: boolean;
+  slugLabelColor: 'dark' | 'light';
+}
+
+export interface SavedCardTemplate {
+  id: string;
+  name: string;
+  imageDataUrl: string;
+  fileName: string;
+  width: number;
+  height: number;
+  placement: CardTemplatePlacement;
+  defaultMode?: QRMode;
+  createdAt: string;
+  updatedAt: string;
+}
 
 export type AppRoute =
   | { view: 'dashboard' }
   | { view: 'studio'; editId?: string }
   | { view: 'batches' }
   | { view: 'print-studio'; initialQrIds?: string[]; initialBatchId?: string }
+  | { view: 'card-studio' }
   | { view: 'analytics'; filterQrId?: string }
   | { view: 'settings' }
-  | { view: 'public-scan'; slug: string };
+  | { view: 'public-scan'; slug: string }
+  | { view: 'my-cards' };

@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   CreditCard,
   Download,
+  FileSpreadsheet,
   Grid3X3,
   Layers,
   Printer,
@@ -13,19 +14,20 @@ import {
   ShieldCheck,
   SlidersHorizontal,
 } from 'lucide-react';
-import { PublicDomainWarningBanner } from './PublicDomainWarningBanner';
-import { QRCodeGraphic } from './QRCodeGraphic';
-import { qrService, serializeQrStyleJson } from './qrService';
-import { AppSettings, DynamicQR, QRBatch } from './types/qr';
+import { PublicDomainWarningBanner } from '../components/PublicDomainWarningBanner';
+import { QRCodeGraphic } from '../components/QRCodeGraphic';
+import { SlugReferenceSheet } from '../components/SlugReferenceSheet';
+import { qrService, serializeQrStyleJson } from '../services/qrService';
+import { AppSettings, DynamicQR, QRBatch } from '../types/qr';
 import {
   buildQRPngBlob,
   buildQRSvgString,
   downloadQRPng,
   downloadQRSvg,
   resolveQRStyle,
-} from './qrExport';
-import { getBackdropAdjustedContrast, getHexContrastRatio, validateUrl } from './validation';
-import { createZipBlob, triggerBlobDownload, ZipEntryInput } from './zipExport';
+} from '../utils/qrExport';
+import { getBackdropAdjustedContrast, getHexContrastRatio, validateUrl } from '../utils/validation';
+import { createZipBlob, triggerBlobDownload, ZipEntryInput } from '../utils/zipExport';
 
 interface PrintStudioViewProps {
   qrs: DynamicQR[];
@@ -34,10 +36,11 @@ interface PrintStudioViewProps {
   initialQrIds?: string[];
   initialBatchId?: string;
   onEditQR: (id: string) => void;
+  onUpdateNote: (id: string, note: string) => Promise<void>;
   onOpenSettings?: () => void;
 }
 
-type LayoutPreset = 'sticker_grid' | 'cr80_cards';
+type LayoutPreset = 'sticker_grid' | 'cr80_cards' | 'slug_sheet';
 type CardSideMode = 'front_back' | 'back_only' | 'front_only';
 type CardVisualTheme = 'black_royal' | 'obsidian_matte' | 'ivory_shop';
 type SpacingPreset = 'compact' | 'standard' | 'spacious';
@@ -58,6 +61,7 @@ export const PrintStudioView: React.FC<PrintStudioViewProps> = ({
   initialQrIds,
   initialBatchId,
   onEditQR,
+  onUpdateNote,
   onOpenSettings,
 }) => {
   const [selectedIds, setSelectedIds] = useState<string[]>(() => {
@@ -202,7 +206,8 @@ export const PrintStudioView: React.FC<PrintStudioViewProps> = ({
         qr.customization,
         qr.slug,
         qr.profile.company || qr.title,
-        getStyleJson(qr)
+        getStyleJson(qr),
+        { includeSlug: showSlugLabel }
       );
       return;
     }
@@ -215,7 +220,8 @@ export const PrintStudioView: React.FC<PrintStudioViewProps> = ({
         qr.customization,
         1024,
         qr.profile.company || qr.title,
-        getStyleJson(qr)
+        getStyleJson(qr),
+        { slug: qr.slug, includeSlug: showSlugLabel }
       );
       return {
         name: `tapzo-${qr.slug}.svg`,
@@ -239,7 +245,8 @@ export const PrintStudioView: React.FC<PrintStudioViewProps> = ({
         qr.slug,
         1600,
         qr.profile.company || qr.title,
-        getStyleJson(qr)
+        getStyleJson(qr),
+        { includeSlug: showSlugLabel }
       );
       return;
     }
@@ -254,7 +261,8 @@ export const PrintStudioView: React.FC<PrintStudioViewProps> = ({
         qr.customization,
         1600,
         qr.profile.company || qr.title,
-        getStyleJson(qr)
+        getStyleJson(qr),
+        { slug: qr.slug, includeSlug: showSlugLabel }
       );
       if (blob) {
         const buffer = await blob.arrayBuffer();
@@ -508,7 +516,7 @@ export const PrintStudioView: React.FC<PrintStudioViewProps> = ({
             </div>
 
             {/* Layout Preset Selector */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <button
                 type="button"
                 onClick={() => setLayoutPreset('cr80_cards')}
@@ -545,6 +553,26 @@ export const PrintStudioView: React.FC<PrintStudioViewProps> = ({
                   </div>
                   <div className="text-[11px] text-slate-400 mt-0.5">
                     High-density table tents, shop stickers & cut guides
+                  </div>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setLayoutPreset('slug_sheet')}
+                className={`p-3.5 rounded-xl border text-left flex items-start gap-3 transition-colors cursor-pointer ${
+                  layoutPreset === 'slug_sheet'
+                    ? 'border-[#3B82F6] bg-[#2563EB]/15'
+                    : 'border-slate-800 bg-[#060911] hover:border-slate-700'
+                }`}
+              >
+                <FileSpreadsheet className="w-5 h-5 text-[#60A5FA] shrink-0 mt-0.5" />
+                <div>
+                  <div className="text-xs font-bold text-white">
+                    Slug Reference Sheet (A4)
+                  </div>
+                  <div className="text-[11px] text-slate-400 mt-0.5">
+                    Printable tracking table with slug, type, status & notes
                   </div>
                 </div>
               </button>
@@ -637,49 +665,77 @@ export const PrintStudioView: React.FC<PrintStudioViewProps> = ({
             </div>
 
             {/* Toggle Marks & Labels */}
-            <div className="flex flex-wrap items-center gap-2.5 pt-2 border-t border-slate-800">
-              <button
-                type="button"
-                onClick={() => setShowCropMarks(!showCropMarks)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border cursor-pointer ${
-                  showCropMarks
-                    ? 'bg-[#2563EB]/20 border-[#3B82F6] text-white'
-                    : 'bg-[#060911] border-slate-800 text-slate-400'
-                }`}
-              >
-                <Scissors className="w-3.5 h-3.5" />
-                Cut / Crop Marks
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowSlugLabel(!showSlugLabel)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border cursor-pointer ${
-                  showSlugLabel
-                    ? 'bg-[#2563EB]/20 border-[#3B82F6] text-white'
-                    : 'bg-[#060911] border-slate-800 text-slate-400'
-                }`}
-              >
-                {showSlugLabel && <Check className="w-3.5 h-3.5" />}
-                Show Slug (tpz-...)
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowTitleLabel(!showTitleLabel)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border cursor-pointer ${
-                  showTitleLabel
-                    ? 'bg-[#2563EB]/20 border-[#3B82F6] text-white'
-                    : 'bg-[#060911] border-slate-800 text-slate-400'
-                }`}
-              >
-                {showTitleLabel && <Check className="w-3.5 h-3.5" />}
-                Show Name / Shop Label
-              </button>
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-800">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setShowCropMarks(!showCropMarks)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border cursor-pointer ${
+                    showCropMarks
+                      ? 'bg-[#2563EB]/20 border-[#3B82F6] text-white'
+                      : 'bg-[#060911] border-slate-800 text-slate-400'
+                  }`}
+                >
+                  <Scissors className="w-3.5 h-3.5" />
+                  Cut / Crop Marks
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowTitleLabel(!showTitleLabel)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border cursor-pointer ${
+                    showTitleLabel
+                      ? 'bg-[#2563EB]/20 border-[#3B82F6] text-white'
+                      : 'bg-[#060911] border-slate-800 text-slate-400'
+                  }`}
+                >
+                  {showTitleLabel && <Check className="w-3.5 h-3.5" />}
+                  Show Name / Shop Label
+                </button>
+              </div>
+
+              <div className="inline-flex items-center gap-2">
+                <span className="text-[11px] font-medium text-slate-400">
+                  Include Permanent Slug:
+                </span>
+                <div className="inline-flex items-center p-0.5 bg-[#060911] border border-slate-800 rounded-lg">
+                  <button
+                    type="button"
+                    onClick={() => setShowSlugLabel(true)}
+                    className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors cursor-pointer ${
+                      showSlugLabel
+                        ? 'bg-[#2563EB] text-white'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    With Slug
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowSlugLabel(false)}
+                    className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors cursor-pointer ${
+                      !showSlugLabel
+                        ? 'bg-[#2563EB] text-white'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    Without Slug
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
         </div>
       </div>
 
       {/* LIVE PRINTABLE A4 SHEET PREVIEW (Rendered both on-screen and during window.print()) */}
+      {layoutPreset === 'slug_sheet' ? (
+        <SlugReferenceSheet
+          qrs={selectedQrs.length > 0 ? selectedQrs : qrs}
+          settings={settings}
+          onUpdateNote={onUpdateNote}
+          onSelectQr={onEditQR}
+        />
+      ) : (
       <div className="bg-white text-slate-900 rounded-2xl p-6 sm:p-8 border border-slate-300 shadow-2xl print:border-0 print:shadow-none print:p-0">
         <div className="flex items-center justify-between pb-4 mb-6 border-b border-slate-200 no-print">
           <div>
@@ -733,6 +789,7 @@ export const PrintStudioView: React.FC<PrintStudioViewProps> = ({
                     qrStyleJson={styleJson}
                     size={gridColumns === 4 ? 120 : 150}
                     fallbackCaption={qr.profile.company || qr.title}
+                    includeSlug={false}
                   />
                   {scanPrompt && (
                     <div className="mt-2 text-[10px] font-semibold uppercase tracking-wider text-blue-700">
@@ -883,6 +940,7 @@ export const PrintStudioView: React.FC<PrintStudioViewProps> = ({
                           qrStyleJson={styleJson}
                           size={108}
                           fallbackCaption={qr.profile.company || qr.title}
+                          includeSlug={false}
                         />
                       </div>
                     </div>
@@ -893,6 +951,7 @@ export const PrintStudioView: React.FC<PrintStudioViewProps> = ({
           </div>
         )}
       </div>
+      )}
     </div>
   );
 };

@@ -1,4 +1,4 @@
-import { SmartProfileData } from './types/qr';
+import { SmartProfileData } from '../types/qr';
 
 const SAFE_LINK_PROTOCOLS = ['https:', 'http:', 'upi:', 'tel:', 'mailto:'] as const;
 const WEB_PROTOCOLS = ['https:', 'http:'] as const;
@@ -21,6 +21,14 @@ export function validateUrl(
     return { valid: true, normalized: '' };
   }
 
+  if (/\s/.test(trimmed)) {
+    return {
+      valid: false,
+      normalized: '',
+      error: 'URL cannot contain spaces.',
+    };
+  }
+
   let candidate = trimmed;
   const hasScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(candidate);
 
@@ -40,6 +48,27 @@ export function validateUrl(
         error: `Unsupported protocol "${parsed.protocol}". Allowed: ${allowedProtocols.join(', ')}`,
       };
     }
+
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      const host = parsed.hostname.toLowerCase();
+      const isLocalhost = host === 'localhost';
+      const isIpv4 = /^(?:\d{1,3}\.){3}\d{1,3}$/.test(host);
+      const isDomainWithTld =
+        host.includes('.') &&
+        !host.startsWith('.') &&
+        !host.endsWith('.') &&
+        !host.includes('..') &&
+        /[a-z]{2,}$/i.test(host.split('.').pop() || '');
+
+      if (!isLocalhost && !isIpv4 && !isDomainWithTld) {
+        return {
+          valid: false,
+          normalized: '',
+          error: 'Enter a valid domain URL (e.g., https://yourbusiness.com).',
+        };
+      }
+    }
+
     return { valid: true, normalized: parsed.toString() };
   } catch {
     return {
@@ -48,6 +77,15 @@ export function validateUrl(
       error: 'Enter a valid URL (e.g., https://tapzo.in).',
     };
   }
+}
+
+export function formatWebUrlInput(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed) || trimmed.startsWith('//')) {
+    return trimmed;
+  }
+  return `https://${trimmed}`;
 }
 
 export function validateAnySafeProtocolUrl(raw: string): UrlValidationResult {
@@ -103,8 +141,34 @@ export function sanitizePhoneDigits(phone: string): string {
   return phone.replace(/[^\d]/g, '');
 }
 
+export function normalizePhoneNumber(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+
+  const compact = trimmed.replace(/[\s\-().]+/g, '');
+  if (compact.startsWith('+')) {
+    const digits = sanitizePhoneDigits(compact.slice(1)).slice(0, 15);
+    return digits ? `+${digits}` : '';
+  }
+
+  if (compact.startsWith('00')) {
+    const digits = sanitizePhoneDigits(compact.slice(2)).slice(0, 15);
+    return digits ? `+${digits}` : '';
+  }
+
+  const digits = sanitizePhoneDigits(compact).slice(0, 15);
+  if (!digits) return '';
+
+  if (digits.length > 10 && !digits.startsWith('0')) {
+    return `+${digits}`;
+  }
+
+  return digits;
+}
+
 export function isValidPhone(phone: string): boolean {
-  const digits = sanitizePhoneDigits(phone);
+  const normalized = normalizePhoneNumber(phone);
+  const digits = sanitizePhoneDigits(normalized);
   return digits.length >= 7 && digits.length <= 15;
 }
 
@@ -115,13 +179,14 @@ export function isValidEmail(email: string): boolean {
 
 export function isValidUpiId(upiId: string): boolean {
   const trimmed = upiId.trim();
-  if (!trimmed) return false;
+  if (!trimmed || !trimmed.includes('@')) return false;
   return /^[a-zA-Z0-9._-]{2,256}@[a-zA-Z0-9.-]{2,64}$/.test(trimmed);
 }
 
 export function buildWhatsAppUrl(phone: string, message: string): string {
-  const digits = sanitizePhoneDigits(phone);
-  if (!digits) return '';
+  const normalized = normalizePhoneNumber(phone);
+  const digits = sanitizePhoneDigits(normalized);
+  if (!digits || digits.length < 7) return '';
   const base = `https://wa.me/${digits}`;
   const trimmedMsg = message.trim();
   if (!trimmedMsg) return base;
@@ -136,25 +201,24 @@ export function buildUpiUrl(
 ): string {
   const cleanId = upiId.trim();
   if (!cleanId) return '';
-  const params = new URLSearchParams();
-  params.set('pa', cleanId);
+  const parts: string[] = [`pa=${encodeURIComponent(cleanId)}`];
   if (payeeName.trim()) {
-    params.set('pn', payeeName.trim());
+    parts.push(`pn=${encodeURIComponent(payeeName.trim())}`);
   }
   const cleanAmount = amount?.trim();
   if (cleanAmount && !Number.isNaN(Number(cleanAmount)) && Number(cleanAmount) > 0) {
-    params.set('am', Number(cleanAmount).toFixed(2));
+    parts.push(`am=${encodeURIComponent(Number(cleanAmount).toFixed(2))}`);
   }
   if (note?.trim()) {
-    params.set('tn', note.trim());
+    parts.push(`tn=${encodeURIComponent(note.trim())}`);
   }
-  params.set('cu', 'INR');
-  return `upi://pay?${params.toString()}`;
+  parts.push('cu=INR');
+  return `upi://pay?${parts.join('&')}`;
 }
 
 export function buildTelUrl(phone: string): string {
-  const cleaned = phone.trim().replace(/[^\d+]/g, '');
-  return cleaned ? `tel:${cleaned}` : '';
+  const normalized = normalizePhoneNumber(phone);
+  return normalized ? `tel:${normalized}` : '';
 }
 
 export function buildMailtoUrl(email: string): string {

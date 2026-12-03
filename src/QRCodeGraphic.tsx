@@ -1,12 +1,13 @@
 import React, { useId, useMemo } from 'react';
 import QRCode from 'qrcode';
-import { QRCustomization } from './types/qr';
+import { QRCustomization } from '../types/qr';
 import {
   buildFinderEyePath,
   buildModulePath,
+  computeQRFooterLayout,
   isInFinderEye,
   resolveQRStyle,
-} from './qrExport';
+} from '../utils/qrExport';
 
 interface QRCodeGraphicProps {
   value: string;
@@ -14,6 +15,8 @@ interface QRCodeGraphicProps {
   qrStyleJson?: string;
   size?: number;
   fallbackCaption?: string;
+  slug?: string;
+  includeSlug?: boolean;
   className?: string;
 }
 
@@ -23,6 +26,8 @@ export const QRCodeGraphic: React.FC<QRCodeGraphicProps> = ({
   qrStyleJson,
   size = 200,
   fallbackCaption = '',
+  slug,
+  includeSlug,
   className = '',
 }) => {
   const uid = useId().replace(/:/g, '');
@@ -36,7 +41,7 @@ export const QRCodeGraphic: React.FC<QRCodeGraphicProps> = ({
     margin,
     totalWidth,
     totalHeight,
-    captionUnits,
+    footerLayout,
     dataPath,
     eyesPath,
     eyeOrigins,
@@ -51,10 +56,8 @@ export const QRCodeGraphic: React.FC<QRCodeGraphicProps> = ({
     const modCount = modules.size;
     const qMargin = 4;
     const tWidth = modCount + qMargin * 2;
-    const hasFooter =
-      (style.showCaption && Boolean(style.captionText)) || Boolean(style.watermarkTag);
-    const capUnits = hasFooter ? Math.max(5.5, Math.round(modCount * 0.17)) : 0;
-    const tHeight = tWidth + capUnits;
+    const fLayout = computeQRFooterLayout(modCount, tWidth, style, slug, includeSlug);
+    const tHeight = tWidth + fLayout.footerUnits;
 
     const overlayUnits = style.hasCenterOverlay ? (modCount * style.centerSizePct) / 100 : 0;
     const halfOverlay = overlayUnits / 2;
@@ -95,7 +98,7 @@ export const QRCodeGraphic: React.FC<QRCodeGraphicProps> = ({
       margin: qMargin,
       totalWidth: tWidth,
       totalHeight: tHeight,
-      captionUnits: capUnits,
+      footerLayout: fLayout,
       dataPath: d,
       eyesPath: ePath,
       eyeOrigins: origins,
@@ -105,14 +108,9 @@ export const QRCodeGraphic: React.FC<QRCodeGraphicProps> = ({
     };
   }, [
     value,
-    style.effectiveEcc,
-    style.moduleShape,
-    style.eyeShape,
-    style.hasCenterOverlay,
-    style.centerSizePct,
-    style.showCaption,
-    style.captionText,
-    style.watermarkTag,
+    style,
+    slug,
+    includeSlug,
   ]);
 
   const pad = bSize * 0.1;
@@ -132,12 +130,6 @@ export const QRCodeGraphic: React.FC<QRCodeGraphicProps> = ({
 
   const baseBg = style.themeMode === 'shop_backdrop' ? style.scrimBaseColor : style.bgColor;
   const moduleFill = style.themeMode === 'brand_gradient' ? `url(#${gradId})` : style.fgColor;
-
-  const mainFooterText =
-    style.showCaption && style.captionText ? style.captionText : style.watermarkTag;
-  const subFooterTag =
-    style.showCaption && style.captionText && style.watermarkTag ? style.watermarkTag : '';
-  const footerFontSize = Math.max(1.4, captionUnits * 0.36);
 
   return (
     <svg
@@ -298,39 +290,28 @@ export const QRCodeGraphic: React.FC<QRCodeGraphicProps> = ({
         </g>
       )}
 
-      {/* Optional Caption & Shop Watermark Tag */}
-      {captionUnits > 0 && mainFooterText && (
-        <>
-          <text
-            x={totalWidth / 2}
-            y={subFooterTag ? totalWidth + captionUnits * 0.26 : totalWidth + captionUnits * 0.42}
-            textAnchor="middle"
-            dominantBaseline="middle"
-            fill={style.fgColor}
-            fontFamily="'Plus Jakarta Sans', system-ui, sans-serif"
-            fontWeight={700}
-            fontSize={footerFontSize}
-          >
-            {mainFooterText}
-          </text>
-          {subFooterTag && (
-            <text
-              x={totalWidth / 2}
-              y={totalWidth + captionUnits * 0.68}
-              textAnchor="middle"
-              dominantBaseline="middle"
-              fill={style.eyeColor}
-              opacity={0.72}
-              fontFamily="'JetBrains Mono', monospace"
-              fontWeight={600}
-              fontSize={footerFontSize * 0.68}
-              letterSpacing="0.06em"
-            >
-              {subFooterTag}
-            </text>
-          )}
-        </>
-      )}
+      {/* Optional Caption, Watermark Tag & Permanent Slug (strictly outside 4-module quiet zone) */}
+      {footerLayout.lines.map((line) => (
+        <text
+          key={`${line.kind}_${line.text}`}
+          x={totalWidth / 2}
+          y={line.y}
+          textAnchor="middle"
+          dominantBaseline="middle"
+          fill={line.kind === 'watermark' ? style.eyeColor : style.fgColor}
+          opacity={line.kind === 'watermark' ? 0.72 : line.kind === 'slug' ? 0.9 : 1}
+          fontFamily={
+            line.kind === 'caption'
+              ? "'Plus Jakarta Sans', system-ui, sans-serif"
+              : "'JetBrains Mono', monospace"
+          }
+          fontWeight={line.kind === 'watermark' ? 600 : 700}
+          fontSize={line.fontSize}
+          letterSpacing={line.kind === 'caption' ? undefined : '0.06em'}
+        >
+          {line.text}
+        </text>
+      ))}
     </svg>
   );
 };

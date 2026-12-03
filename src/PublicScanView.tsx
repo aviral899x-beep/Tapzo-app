@@ -1,14 +1,24 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   AlertCircle,
   Briefcase,
   Building2,
+  Calendar,
   Camera,
+  Check,
   CheckCircle2,
+  Copy,
+  CreditCard,
+  Edit3,
   ExternalLink,
+  Eye,
+  EyeOff,
   FileText,
   Globe,
   Instagram,
+  KeyRound,
+  Layers,
   Linkedin,
   Loader2,
   Lock,
@@ -16,29 +26,60 @@ import {
   MapPin,
   MessageCircle,
   Phone,
+  QrCode,
+  RefreshCw,
+  ShieldCheck,
   Sparkles,
   Tag,
   Upload,
   User,
+  UserCheck,
+  UserPlus,
   Wallet,
+  WifiOff,
   X,
   Youtube,
 } from 'lucide-react';
-import { SmartCardRenderer } from './SmartCardRenderer';
-import { isQrUnclaimedOrUnassigned, qrService } from './qrService';
-import { DynamicQR, PublicClaimPayload } from './types/qr';
+import { ForgotPinPanel } from '../components/ForgotPinPanel';
+import { PublicCardEditForm } from '../components/PublicCardEditForm';
+import { SmartCardRenderer } from '../components/SmartCardRenderer';
+import { isQrUnclaimedOrUnassigned, qrService } from '../services/qrService';
 import {
+  DynamicQR,
+  PublicClaimPayload,
+  PublicRenewalSettings,
+  RenewalNotification,
+  RenewalPlanKey,
+} from '../types/qr';
+import { isValidFourDigitPin } from '../utils/pinAuth';
+import {
+  DEFAULT_RENEWAL_PRICING,
+  formatExpiryDate,
+  formatInrPrice,
+  getQrCardDisplayName,
+  getQrShopDisplayName,
+  isSubscriptionExpired,
+  isValidUtrNumber,
+  normalizeUtrNumber,
+  RENEWAL_PLANS,
+  UTR_PAYMENT_INSTRUCTION,
+} from '../utils/subscription';
+import {
+  buildUpiUrl,
   buildWhatsAppUrl,
+  formatWebUrlInput,
   isSafeImageSrc,
   isValidEmail,
   isValidPhone,
   isValidUpiId,
+  normalizePhoneNumber,
   validateUrl,
-} from './validation';
+} from '../utils/validation';
 
 interface PublicScanViewProps {
   slug: string;
   onScanRecorded: () => void;
+  onOpenMyCards?: () => void;
 }
 
 interface SmartProfileFormState {
@@ -86,13 +127,21 @@ function isPlaceholderTitle(title: string, slug: string): boolean {
   return false;
 }
 
+function detectMobileBrowser(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(
+    navigator.userAgent || ''
+  );
+}
+
 export const PublicScanView: React.FC<PublicScanViewProps> = ({
   slug,
   onScanRecorded,
+  onOpenMyCards,
 }) => {
   const [qr, setQr] = useState<DynamicQR | null>(null);
   const [loading, setLoading] = useState(true);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [fetchFailed, setFetchFailed] = useState(false);
   const [autoRedirectCancelled, setAutoRedirectCancelled] = useState(false);
   const [redirectAttempted, setRedirectAttempted] = useState(false);
   const loggedRef = useRef<string | null>(null);
@@ -108,75 +157,166 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
   const [upiName, setUpiName] = useState('');
   const [upiIdInput, setUpiIdInput] = useState('');
 
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [claimError, setClaimError] = useState<string | null>(null);
   const [isActivating, setIsActivating] = useState(false);
   const [justActivatedNotice, setJustActivatedNotice] = useState<string | null>(null);
 
-  const hydrateActivationDefaults = (resolved: DynamicQR | null) => {
-    if (!resolved) return;
-    const cleanTitle = !isPlaceholderTitle(resolved.title, slug) ? resolved.title.trim() : '';
-    const cleanClient =
-      resolved.clientName && !/^unassigned(\s+card)?$/i.test(resolved.clientName.trim())
-        ? resolved.clientName.trim()
-        : '';
+  // Client Sign-In before activation (strictly stored in Supabase & hidden publicly)
+  const [signInMode, setSignInMode] = useState<'new' | 'existing'>('new');
+  const [signInWhatsapp, setSignInWhatsapp] = useState('');
+  const [signInEmail, setSignInEmail] = useState('');
+  const [signInPin, setSignInPin] = useState('');
+  const [showSignInPin, setShowSignInPin] = useState(false);
+  const [showSignInForgotPin, setShowSignInForgotPin] = useState(false);
+  const [signInError, setSignInError] = useState<string | null>(null);
+  const [isSigningIn, setIsSigningIn] = useState(false);
+  const [forceSignInStep, setForceSignInStep] = useState(false);
 
-    setRedirectTitle(cleanTitle || cleanClient);
-    setWaName(cleanClient || cleanTitle);
-    setUpiName(cleanClient || cleanTitle);
-    setProfileForm({
-      ...EMPTY_SMART_PROFILE_FORM,
-      fullName: cleanClient,
-    });
-  };
+  // Owner self-editing on active public card ("Owner? Edit Card")
+  const [ownerAuthOpen, setOwnerAuthOpen] = useState(false);
+  const [ownerPin, setOwnerPin] = useState('');
+  const [showOwnerPin, setShowOwnerPin] = useState(false);
+  const [ownerContact, setOwnerContact] = useState('');
+  const [ownerShowForgotPin, setOwnerShowForgotPin] = useState(false);
+  const [ownerVerifying, setOwnerVerifying] = useState(false);
+  const [ownerError, setOwnerError] = useState<string | null>(null);
+  const [verifiedOwnerAuth, setVerifiedOwnerAuth] = useState<{
+    pin: string;
+    contact?: string;
+  } | null>(null);
+  const [isEditingOwnedCard, setIsEditingOwnedCard] = useState(false);
+
+  // TAPZO Renewal Screen state for Expired / Paused Subscription Cards
+  const [renewalSettings, setRenewalSettings] = useState<PublicRenewalSettings>({
+    organizationName: 'TAPZO',
+    adminWhatsapp: '',
+    adminUpiId: '',
+    renewalPricing: DEFAULT_RENEWAL_PRICING,
+  });
+  const [selectedPlanKey, setSelectedPlanKey] = useState<RenewalPlanKey>('6_MONTHS');
+  const [utrNumber, setUtrNumber] = useState('');
+  const [renewalClientInput, setRenewalClientInput] = useState('');
+  const [renewalClientUpi, setRenewalClientUpi] = useState('');
+  const [renewalError, setRenewalError] = useState<string | null>(null);
+  const [isSubmittingRenewal, setIsSubmittingRenewal] = useState(false);
+  const [submittedRenewal, setSubmittedRenewal] = useState<RenewalNotification | null>(null);
+  const [copiedAdminUpi, setCopiedAdminUpi] = useState(false);
+  const renewalSubmitLockRef = useRef(false);
+
+  const isMobileDevice = useMemo(() => detectMobileBrowser(), []);
+
+  const hydrateActivationDefaults = useCallback(
+    (resolved: DynamicQR | null) => {
+      if (!resolved) return;
+      const cleanTitle = !isPlaceholderTitle(resolved.title, slug) ? resolved.title.trim() : '';
+      const cleanClient =
+        resolved.clientName && !/^unassigned(\s+card)?$/i.test(resolved.clientName.trim())
+          ? resolved.clientName.trim()
+          : '';
+
+      setRedirectTitle(cleanTitle || cleanClient);
+      setWaName(cleanClient || cleanTitle);
+      setUpiName(cleanClient || cleanTitle);
+      setProfileForm({
+        ...EMPTY_SMART_PROFILE_FORM,
+        fullName: cleanClient,
+      });
+    },
+    [slug]
+  );
+
+  const resolveSlugScan = useCallback(async () => {
+    setLoading(true);
+    setFetchFailed(false);
+    setAutoRedirectCancelled(false);
+    setRedirectAttempted(false);
+    setClaimError(null);
+    setFieldErrors({});
+    setJustActivatedNotice(null);
+    setForceSignInStep(false);
+    setSignInMode('new');
+    setSignInWhatsapp('');
+    setSignInEmail('');
+    setSignInPin('');
+    setSignInError(null);
+    setShowSignInForgotPin(false);
+    setRenewalError(null);
+    setSubmittedRenewal(null);
+    renewalSubmitLockRef.current = false;
+    setOwnerAuthOpen(false);
+    setOwnerPin('');
+    setOwnerContact('');
+    setOwnerError(null);
+    setOwnerShowForgotPin(false);
+    setVerifiedOwnerAuth(null);
+    setIsEditingOwnedCard(false);
+
+    try {
+      const [resolved, pubSettings] = await Promise.all([
+        qrService.recordScan(slug, 'Public Link'),
+        qrService.getPublicRenewalSettings().catch(() => null),
+      ]);
+      if (pubSettings) setRenewalSettings(pubSettings);
+      setQr(resolved);
+      hydrateActivationDefaults(resolved);
+      if (resolved) {
+        onScanRecorded();
+      }
+    } catch {
+      try {
+        const [fallback, pubSettings] = await Promise.all([
+          qrService.getQRBySlug(slug),
+          qrService.getPublicRenewalSettings().catch(() => null),
+        ]);
+        if (pubSettings) setRenewalSettings(pubSettings);
+        setQr(fallback);
+        hydrateActivationDefaults(fallback);
+        setFetchFailed(false);
+      } catch {
+        setQr(null);
+        setFetchFailed(true);
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, [slug, hydrateActivationDefaults, onScanRecorded]);
 
   useEffect(() => {
-    let active = true;
     if (loggedRef.current === slug) return;
     loggedRef.current = slug;
-    setLoading(true);
-    setErrorMsg(null);
-    setClaimError(null);
-    setJustActivatedNotice(null);
+    void resolveSlugScan();
+  }, [slug, resolveSlugScan]);
 
-    (async () => {
-      try {
-        const resolved = await qrService.recordScan(slug, 'Public Link');
-        if (!active) return;
-        setQr(resolved);
-        hydrateActivationDefaults(resolved);
-        onScanRecorded();
-      } catch (err) {
-        if (!active) return;
-        setErrorMsg(
-          err instanceof Error ? err.message : 'Unable to resolve dynamic QR from Supabase.'
-        );
-        try {
-          const fallback = await qrService.getQRBySlug(slug);
-          if (active) {
-            setQr(fallback);
-            hydrateActivationDefaults(fallback);
-          }
-        } catch {
-          // Keep errorMsg visible
-        }
-      } finally {
-        if (active) setLoading(false);
-      }
-    })();
-
-    return () => {
-      active = false;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [slug, onScanRecorded]);
+  const isSubscriptionSuspended = useMemo(() => {
+    if (!qr || qr.cardType !== 'SUBSCRIPTION') return false;
+    return qr.status === 'PAUSED' || isSubscriptionExpired(qr);
+  }, [qr]);
 
   const isUnclaimedOrUnassigned = useMemo(
     () => isQrUnclaimedOrUnassigned(qr),
     [qr]
   );
 
+  const hasCompletedPinSignIn = useMemo(() => {
+    if (!qr?.clientSignIn) return false;
+    return Boolean(
+      qr.clientSignIn.clientId &&
+        (qr.clientSignIn.whatsapp || qr.clientSignIn.email) &&
+        qr.clientSignIn.pinHash &&
+        qr.clientSignIn.pinSalt &&
+        qr.clientSignIn.status === 'PENDING_ACTIVATION'
+    );
+  }, [qr]);
+
+  const needsClientSignIn = useMemo(() => {
+    if (!qr || isSubscriptionSuspended || !isUnclaimedOrUnassigned) return false;
+    if (forceSignInStep) return true;
+    return !hasCompletedPinSignIn;
+  }, [qr, isSubscriptionSuspended, isUnclaimedOrUnassigned, forceSignInStep, hasCompletedPinSignIn]);
+
   const safeRedirectDestination = useMemo(() => {
-    if (!qr || qr.status !== 'ACTIVE' || isUnclaimedOrUnassigned) {
+    if (!qr || qr.status !== 'ACTIVE' || isUnclaimedOrUnassigned || isSubscriptionSuspended) {
       return '';
     }
     if (qr.mode === 'REDIRECT_URL') {
@@ -186,22 +326,32 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
       if (fbCheck.valid && fbCheck.normalized) return fbCheck.normalized;
     } else if (qr.mode === 'WHATSAPP') {
       return buildWhatsAppUrl(qr.whatsapp.phone, qr.whatsapp.message);
+    } else if (qr.mode === 'UPI_PAYMENT' && isMobileDevice) {
+      return buildUpiUrl(
+        qr.upi.upiId,
+        qr.upi.payeeName || qr.clientName || qr.title,
+        qr.upi.amount,
+        qr.upi.note
+      );
     }
     return '';
-  }, [qr, isUnclaimedOrUnassigned]);
+  }, [qr, isUnclaimedOrUnassigned, isSubscriptionSuspended, isMobileDevice]);
 
   useEffect(() => {
     if (
       !qr ||
       qr.status !== 'ACTIVE' ||
       isUnclaimedOrUnassigned ||
+      isSubscriptionSuspended ||
       autoRedirectCancelled ||
+      ownerAuthOpen ||
+      isEditingOwnedCard ||
       !safeRedirectDestination
     ) {
       return;
     }
 
-    const delayMs = justActivatedNotice ? 900 : 700;
+    const delayMs = justActivatedNotice ? 900 : 650;
     const timer = window.setTimeout(() => {
       setRedirectAttempted(true);
       try {
@@ -209,7 +359,7 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
           window.location.assign(safeRedirectDestination);
         }
       } catch {
-        // Fallback link remains visible
+        // Fallback button remains visible on the card
       }
     }, delayMs);
 
@@ -217,16 +367,68 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
   }, [
     qr,
     isUnclaimedOrUnassigned,
+    isSubscriptionSuspended,
     autoRedirectCancelled,
+    ownerAuthOpen,
+    isEditingOwnedCard,
     safeRedirectDestination,
     justActivatedNotice,
   ]);
+
+  const clearFieldError = (key: string) => {
+    setFieldErrors((prev) => {
+      if (!prev[key]) return prev;
+      const copy = { ...prev };
+      delete copy[key];
+      return copy;
+    });
+    if (claimError) setClaimError(null);
+  };
+
+  const handleProfileUrlBlur = (
+    key: 'website' | 'instagram' | 'linkedin' | 'youtube' | 'googleMaps'
+  ) => {
+    const raw = profileForm[key];
+    if (!raw.trim()) return;
+    const formatted = formatWebUrlInput(raw);
+    const check = validateUrl(formatted, ['https:', 'http:'], true);
+    setProfileForm((prev) => ({
+      ...prev,
+      [key]: check.valid && check.normalized ? check.normalized : formatted,
+    }));
+    if (!check.valid) {
+      setFieldErrors((prev) => ({
+        ...prev,
+        [key]: check.error || 'Enter a valid URL (e.g., https://example.com).',
+      }));
+    } else {
+      clearFieldError(key);
+    }
+  };
+
+  const handleProfilePhoneBlur = (key: 'phone' | 'whatsapp') => {
+    const raw = profileForm[key];
+    if (!raw.trim()) return;
+    const normalized = normalizePhoneNumber(raw);
+    setProfileForm((prev) => ({ ...prev, [key]: normalized || raw.trim() }));
+    if (!isValidPhone(normalized)) {
+      setFieldErrors((prev) => ({
+        ...prev,
+        [key]: 'Enter a valid number with country code (7–15 digits).',
+      }));
+    } else {
+      clearFieldError(key);
+    }
+  };
 
   const handleProfilePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
-      setClaimError('Profile Photo supports PNG, JPEG, or WebP images only.');
+      setFieldErrors((prev) => ({
+        ...prev,
+        avatarUrl: 'Profile Photo supports PNG, JPEG, or WebP images only.',
+      }));
       return;
     }
 
@@ -244,10 +446,13 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
         const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
         setProfileForm((prev) => ({ ...prev, avatarUrl: dataUrl }));
-        setClaimError(null);
+        clearFieldError('avatarUrl');
       };
       img.onerror = () => {
-        setClaimError('Unable to process the selected image file.');
+        setFieldErrors((prev) => ({
+          ...prev,
+          avatarUrl: 'Unable to process the selected image file.',
+        }));
       };
       img.src = String(reader.result);
     };
@@ -258,136 +463,227 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
     e.preventDefault();
     if (isActivating || !qr || !isUnclaimedOrUnassigned) return;
 
-    let payload: PublicClaimPayload;
+    const nextFieldErrors: Record<string, string> = {};
+    let payload: PublicClaimPayload | null = null;
 
     if (qr.mode === 'SMART_PROFILE') {
       const fullName = profileForm.fullName.trim();
       if (!fullName || /^unassigned(\s+card)?$/i.test(fullName)) {
-        setClaimError('Please enter your Full Name.');
-        return;
-      }
-      if (profileForm.phone.trim() && !isValidPhone(profileForm.phone)) {
-        setClaimError('Enter a valid Phone Number (7–15 digits).');
-        return;
-      }
-      if (profileForm.whatsapp.trim() && !isValidPhone(profileForm.whatsapp)) {
-        setClaimError('Enter a valid WhatsApp Number (7–15 digits).');
-        return;
-      }
-      if (profileForm.email.trim() && !isValidEmail(profileForm.email)) {
-        setClaimError('Enter a valid Email address.');
-        return;
-      }
-      if (profileForm.upiId.trim() && !isValidUpiId(profileForm.upiId)) {
-        setClaimError('Enter a valid UPI ID (e.g., name@okaxis).');
-        return;
-      }
-      if (profileForm.avatarUrl.trim() && !isSafeImageSrc(profileForm.avatarUrl)) {
-        setClaimError('Profile Photo must be a valid https:// image URL or uploaded image.');
-        return;
+        nextFieldErrors.fullName = 'Please enter your Full Name.';
       }
 
-      const webChecks: Array<[string, string]> = [
-        [profileForm.website, 'Website URL'],
-        [profileForm.instagram, 'Instagram URL'],
-        [profileForm.linkedin, 'LinkedIn URL'],
-        [profileForm.youtube, 'YouTube URL'],
-        [profileForm.googleMaps, 'Google Maps Location URL'],
-      ];
-      for (const [val, label] of webChecks) {
-        if (val.trim()) {
-          const check = validateUrl(val, ['https:', 'http:'], true);
-          if (!check.valid) {
-            setClaimError(`${label}: ${check.error || 'Enter a valid http:// or https:// URL.'}`);
-            return;
-          }
+      const formattedPhone = profileForm.phone.trim()
+        ? normalizePhoneNumber(profileForm.phone)
+        : '';
+      if (profileForm.phone.trim() && !isValidPhone(formattedPhone)) {
+        nextFieldErrors.phone = 'Enter a valid Phone Number (7–15 digits).';
+      }
+
+      const formattedWhatsapp = profileForm.whatsapp.trim()
+        ? normalizePhoneNumber(profileForm.whatsapp)
+        : '';
+      if (profileForm.whatsapp.trim() && !isValidPhone(formattedWhatsapp)) {
+        nextFieldErrors.whatsapp = 'Enter a valid WhatsApp Number (7–15 digits).';
+      }
+
+      const cleanEmail = profileForm.email.trim();
+      if (cleanEmail && !isValidEmail(cleanEmail)) {
+        nextFieldErrors.email = 'Enter a valid Email address (e.g., name@company.com).';
+      }
+
+      const cleanUpi = profileForm.upiId.trim();
+      if (cleanUpi && !isValidUpiId(cleanUpi)) {
+        nextFieldErrors.upiId = 'Enter a valid UPI ID containing "@" (e.g., name@okaxis).';
+      }
+
+      const cleanAvatar = profileForm.avatarUrl.trim();
+      if (cleanAvatar && !isSafeImageSrc(cleanAvatar)) {
+        nextFieldErrors.avatarUrl =
+          'Profile Photo must be a valid https:// image URL or uploaded image.';
+      }
+
+      const normalizeWebField = (
+        raw: string,
+        key: 'website' | 'instagram' | 'linkedin' | 'youtube' | 'googleMaps',
+        label: string
+      ): string => {
+        const trimmed = raw.trim();
+        if (!trimmed) return '';
+        const check = validateUrl(trimmed, ['https:', 'http:'], true);
+        if (!check.valid || !check.normalized) {
+          nextFieldErrors[key] = check.error || `Enter a valid ${label}.`;
+          return formatWebUrlInput(trimmed);
         }
-      }
-
-      payload = {
-        mode: 'SMART_PROFILE',
-        profile: { ...profileForm, fullName },
+        return check.normalized;
       };
+
+      const normalizedWebsite = normalizeWebField(profileForm.website, 'website', 'Website URL');
+      const normalizedInstagram = normalizeWebField(
+        profileForm.instagram,
+        'instagram',
+        'Instagram URL'
+      );
+      const normalizedLinkedin = normalizeWebField(
+        profileForm.linkedin,
+        'linkedin',
+        'LinkedIn URL'
+      );
+      const normalizedYoutube = normalizeWebField(profileForm.youtube, 'youtube', 'YouTube URL');
+      const normalizedMaps = normalizeWebField(
+        profileForm.googleMaps,
+        'googleMaps',
+        'Google Maps URL'
+      );
+
+      // Reflect auto-formatted values directly in inputs
+      setProfileForm((prev) => ({
+        ...prev,
+        phone: formattedPhone || prev.phone,
+        whatsapp: formattedWhatsapp || prev.whatsapp,
+        email: cleanEmail,
+        upiId: cleanUpi,
+        website: normalizedWebsite,
+        instagram: normalizedInstagram,
+        linkedin: normalizedLinkedin,
+        youtube: normalizedYoutube,
+        googleMaps: normalizedMaps,
+      }));
+
+      if (Object.keys(nextFieldErrors).length === 0) {
+        payload = {
+          mode: 'SMART_PROFILE',
+          profile: {
+            fullName,
+            designation: profileForm.designation.trim(),
+            company: profileForm.company.trim(),
+            bio: profileForm.bio.trim(),
+            avatarUrl: cleanAvatar,
+            phone: formattedPhone,
+            whatsapp: formattedWhatsapp,
+            email: cleanEmail,
+            website: normalizedWebsite,
+            upiId: cleanUpi,
+            instagram: normalizedInstagram,
+            linkedin: normalizedLinkedin,
+            youtube: normalizedYoutube,
+            googleMaps: normalizedMaps,
+          },
+        };
+      }
     } else if (qr.mode === 'REDIRECT_URL') {
       const cleanTitle = redirectTitle.trim();
       if (!cleanTitle || /^unassigned(\s+card)?$/i.test(cleanTitle)) {
-        setClaimError('Please enter a Name / Title.');
-        return;
-      }
-      const trimmedUrl = redirectUrl.trim();
-      if (!trimmedUrl) {
-        setClaimError('Please enter your Website URL (e.g., https://yourbusiness.com).');
-        return;
-      }
-      const urlCheck = validateUrl(trimmedUrl, ['https:', 'http:'], true);
-      if (!urlCheck.valid || !urlCheck.normalized) {
-        setClaimError(urlCheck.error || 'Enter a valid http:// or https:// Website URL.');
-        return;
+        nextFieldErrors.redirectTitle = 'Please enter a Name / Title.';
       }
 
-      payload = {
-        mode: 'REDIRECT_URL',
-        title: cleanTitle,
-        websiteUrl: urlCheck.normalized,
-      };
+      const trimmedUrl = redirectUrl.trim();
+      const urlCheck = validateUrl(trimmedUrl, ['https:', 'http:'], true);
+      if (!trimmedUrl) {
+        nextFieldErrors.redirectUrl = 'Please enter your Website URL (e.g., https://yourbusiness.com).';
+      } else if (!urlCheck.valid || !urlCheck.normalized) {
+        nextFieldErrors.redirectUrl =
+          urlCheck.error || 'Enter a valid Website URL (e.g., https://yourbusiness.com).';
+        setRedirectUrl(formatWebUrlInput(trimmedUrl));
+      } else {
+        setRedirectUrl(urlCheck.normalized);
+      }
+
+      if (Object.keys(nextFieldErrors).length === 0 && urlCheck.normalized) {
+        payload = {
+          mode: 'REDIRECT_URL',
+          title: cleanTitle,
+          websiteUrl: urlCheck.normalized,
+        };
+      }
     } else if (qr.mode === 'WHATSAPP') {
       const cleanName = waName.trim();
       if (!cleanName || /^unassigned(\s+card)?$/i.test(cleanName)) {
-        setClaimError('Please enter your Name.');
-        return;
-      }
-      const cleanPhone = waNumber.trim();
-      if (!cleanPhone || !isValidPhone(cleanPhone)) {
-        setClaimError('Enter a valid WhatsApp Number with country code (e.g., +91 98201 44510).');
-        return;
+        nextFieldErrors.waName = 'Please enter your Name.';
       }
 
-      payload = {
-        mode: 'WHATSAPP',
-        name: cleanName,
-        whatsappNumber: cleanPhone,
-      };
+      const normalizedWa = normalizePhoneNumber(waNumber);
+      if (normalizedWa) {
+        setWaNumber(normalizedWa);
+      }
+      if (!waNumber.trim() || !isValidPhone(normalizedWa)) {
+        nextFieldErrors.waNumber =
+          'Enter a valid WhatsApp Number with country code (7–15 digits, e.g., +919820144510).';
+      }
+
+      if (Object.keys(nextFieldErrors).length === 0) {
+        payload = {
+          mode: 'WHATSAPP',
+          name: cleanName,
+          whatsappNumber: normalizedWa,
+        };
+      }
     } else {
       const cleanName = upiName.trim();
       if (!cleanName || /^unassigned(\s+card)?$/i.test(cleanName)) {
-        setClaimError('Please enter your Name.');
-        return;
-      }
-      const cleanUpi = upiIdInput.trim();
-      if (!cleanUpi || !isValidUpiId(cleanUpi)) {
-        setClaimError('Enter a valid UPI ID (e.g., business@icici or name@okaxis).');
-        return;
+        nextFieldErrors.upiName = 'Please enter your Name.';
       }
 
-      payload = {
-        mode: 'UPI_PAYMENT',
-        name: cleanName,
-        upiId: cleanUpi,
-      };
+      const cleanUpi = upiIdInput.trim();
+      setUpiIdInput(cleanUpi);
+      if (!cleanUpi || !isValidUpiId(cleanUpi)) {
+        nextFieldErrors.upiIdInput =
+          'Enter a valid UPI ID containing "@" (e.g., business@icici or name@okaxis).';
+      }
+
+      if (Object.keys(nextFieldErrors).length === 0) {
+        payload = {
+          mode: 'UPI_PAYMENT',
+          name: cleanName,
+          upiId: cleanUpi,
+        };
+      }
     }
 
+    if (!payload || Object.keys(nextFieldErrors).length > 0) {
+      setFieldErrors(nextFieldErrors);
+      setClaimError('Please review the highlighted fields below and try again.');
+      return;
+    }
+
+    setFieldErrors({});
     setClaimError(null);
     setIsActivating(true);
 
     try {
-      const result = await qrService.claimPublicQR(slug, payload);
+      const result = await qrService.claimPublicQR(slug, {
+        ...payload,
+        ...(qr.clientSignIn
+          ? {
+              clientSignIn: {
+                clientId: qr.clientSignIn.clientId,
+                mode: qr.clientSignIn.mode,
+                whatsapp: qr.clientSignIn.whatsapp,
+                email: qr.clientSignIn.email,
+                pinHash: qr.clientSignIn.pinHash,
+                pinSalt: qr.clientSignIn.pinSalt,
+              },
+            }
+          : {}),
+      });
       setQr(result.qr);
       setAutoRedirectCancelled(false);
       setRedirectAttempted(false);
 
-      const isRedirectMode =
-        result.qr.mode === 'REDIRECT_URL' || result.qr.mode === 'WHATSAPP';
+      const willLaunchApp =
+        result.qr.mode === 'REDIRECT_URL' ||
+        result.qr.mode === 'WHATSAPP' ||
+        (result.qr.mode === 'UPI_PAYMENT' && isMobileDevice);
 
       if (result.alreadyClaimed) {
         setJustActivatedNotice(
-          isRedirectMode
-            ? 'This QR card was already activated and locked. Redirecting to its live destination...'
+          willLaunchApp
+            ? 'This QR card was already activated and locked. Opening destination...'
             : 'This QR card was already activated and locked.'
         );
       } else {
         setJustActivatedNotice(
-          isRedirectMode
-            ? 'QR activated and locked! Redirecting to your destination now...'
+          willLaunchApp
+            ? 'QR activated and locked! Opening your live destination now...'
             : 'QR activated and locked! Your live TAPZO card is now active below.'
         );
         onScanRecorded();
@@ -403,12 +699,200 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
     }
   };
 
+  const handleClientSignInSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isSigningIn || !qr) return;
+
+    setSignInError(null);
+    const rawWa = signInWhatsapp.trim();
+    const normalizedWa = rawWa ? normalizePhoneNumber(rawWa) : '';
+    const cleanEmail = signInEmail.trim().toLowerCase();
+    const cleanPin = signInPin.trim();
+
+    if (signInMode === 'new') {
+      if (!rawWa || !isValidPhone(normalizedWa)) {
+        setSignInError('WhatsApp Number is required (7–15 digits with country code).');
+        return;
+      }
+      if (!cleanEmail || !isValidEmail(cleanEmail)) {
+        setSignInError('Please enter a valid Email address.');
+        return;
+      }
+      if (!isValidFourDigitPin(cleanPin)) {
+        setSignInError('Please create a 4-digit numeric PIN (0000–9999).');
+        return;
+      }
+    } else {
+      if (!rawWa && !cleanEmail) {
+        setSignInError('Enter your registered WhatsApp Number or Email to sign in.');
+        return;
+      }
+      if (rawWa && !isValidPhone(normalizedWa)) {
+        setSignInError('Enter a valid WhatsApp Number (7–15 digits).');
+        return;
+      }
+      if (cleanEmail && !isValidEmail(cleanEmail)) {
+        setSignInError('Enter a valid Email address.');
+        return;
+      }
+      if (!isValidFourDigitPin(cleanPin)) {
+        setSignInError('Enter your saved 4-digit PIN.');
+        return;
+      }
+    }
+
+    setIsSigningIn(true);
+    try {
+      const res = await qrService.signInPublicClient(slug, signInMode, {
+        whatsapp: normalizedWa || rawWa,
+        email: cleanEmail,
+        pin: cleanPin,
+      });
+      setQr(res.qr);
+      setForceSignInStep(false);
+      setSignInWhatsapp('');
+      setSignInEmail('');
+      setSignInPin('');
+      setShowSignInForgotPin(false);
+      onScanRecorded();
+    } catch (err) {
+      setSignInError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to complete sign-in right now. Please try again.'
+      );
+    } finally {
+      setIsSigningIn(false);
+    }
+  };
+
+  const handleVerifyOwnerPinSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (ownerVerifying || !qr) return;
+
+    setOwnerError(null);
+    const cleanPin = ownerPin.trim();
+    const cleanContact = ownerContact.trim();
+    if (!isValidFourDigitPin(cleanPin)) {
+      setOwnerError('Enter your 4-digit numeric PIN.');
+      return;
+    }
+
+    setOwnerVerifying(true);
+    try {
+      const res = await qrService.verifyOwnerPinForCard(slug, {
+        pin: cleanPin,
+        contact: cleanContact || undefined,
+      });
+      setQr(res.qr);
+      setVerifiedOwnerAuth({
+        pin: cleanPin,
+        contact: cleanContact || undefined,
+      });
+      setOwnerAuthOpen(false);
+      setIsEditingOwnedCard(true);
+      setAutoRedirectCancelled(true);
+    } catch (err) {
+      setOwnerError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to verify your 4-digit PIN right now.'
+      );
+    } finally {
+      setOwnerVerifying(false);
+    }
+  };
+
+  const handleSaveOwnedCard = async (payload: PublicClaimPayload) => {
+    if (!verifiedOwnerAuth || !qr) return;
+    const updated = await qrService.updatePublicOwnedQR(slug, verifiedOwnerAuth, payload);
+    setQr(updated);
+    setIsEditingOwnedCard(false);
+    setVerifiedOwnerAuth(null);
+    setOwnerPin('');
+    setOwnerContact('');
+    setJustActivatedNotice('Your card changes have been saved to Supabase and are now live.');
+    onScanRecorded();
+  };
+
+  const handleRenewalSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (renewalSubmitLockRef.current || isSubmittingRenewal || submittedRenewal || !qr) return;
+
+    setRenewalError(null);
+    const cleanUtr = utrNumber.trim();
+    const cleanClient = renewalClientInput.trim();
+    const cleanUpi = renewalClientUpi.trim();
+
+    if (!cleanUtr) {
+      setRenewalError('Please enter your UTR Number.');
+      return;
+    }
+    if (!isValidUtrNumber(cleanUtr)) {
+      setRenewalError('Enter a valid UTR Number from your payment receipt (at least 6 characters).');
+      return;
+    }
+    if (!cleanClient) {
+      setRenewalError('Please enter your Client Name or Email.');
+      return;
+    }
+    if (cleanUpi && !isValidUpiId(cleanUpi)) {
+      setRenewalError('Enter a valid Client UPI ID containing "@" (or leave it empty).');
+      return;
+    }
+
+    const normalizedUtr = normalizeUtrNumber(cleanUtr);
+    const alreadySubmittedUtr = (qr.renewalRequests || []).some(
+      (req) => normalizeUtrNumber(req.utrNumber || '') === normalizedUtr
+    );
+    if (alreadySubmittedUtr) {
+      setRenewalError('This UTR number has already been submitted for this card.');
+      return;
+    }
+
+    renewalSubmitLockRef.current = true;
+    setIsSubmittingRenewal(true);
+    try {
+      const res = await qrService.submitRenewalNotification(slug, {
+        planKey: selectedPlanKey,
+        utrNumber: cleanUtr,
+        clientNameOrEmail: cleanClient,
+        clientUpiId: cleanUpi || undefined,
+      });
+      setQr(res.qr);
+      setSubmittedRenewal(res.notification);
+      setUtrNumber('');
+      setRenewalClientInput('');
+      setRenewalClientUpi('');
+      onScanRecorded();
+    } catch (err) {
+      setRenewalError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to submit payment confirmation. Please try again.'
+      );
+    } finally {
+      renewalSubmitLockRef.current = false;
+      setIsSubmittingRenewal(false);
+    }
+  };
+
   const showRedirectBanner =
     qr &&
     qr.status === 'ACTIVE' &&
     !isUnclaimedOrUnassigned &&
-    (qr.mode === 'REDIRECT_URL' || qr.mode === 'WHATSAPP') &&
+    !isSubscriptionSuspended &&
     Boolean(safeRedirectDestination);
+
+  const redirectBannerLabel = useMemo(() => {
+    if (!qr) return 'Redirecting to live destination...';
+    if (redirectAttempted) {
+      return 'If your browser did not open automatically, tap the action button below.';
+    }
+    if (qr.mode === 'WHATSAPP') return 'Opening WhatsApp chat...';
+    if (qr.mode === 'UPI_PAYMENT') return 'Opening UPI payment app...';
+    return 'Redirecting to live destination...';
+  }, [qr, redirectAttempted]);
 
   const activationHeading = useMemo(() => {
     if (!qr) return { title: 'Activate Your TAPZO QR', subtitle: '' };
@@ -440,18 +924,15 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
     }
   }, [qr]);
 
-  const inputCls =
-    'w-full px-3.5 py-2.5 text-sm bg-[#060911] border border-slate-800 rounded-xl text-white placeholder:text-slate-500 focus:outline-none focus:border-[#3B82F6]';
+  const inputClass = (errKey?: string, extra = '') =>
+    `w-full px-3.5 py-2.5 text-sm bg-[#060911] border rounded-xl text-white placeholder:text-slate-500 focus:outline-none ${
+      errKey && fieldErrors[errKey]
+        ? 'border-rose-500/80 focus:border-rose-400'
+        : 'border-slate-800 focus:border-[#3B82F6]'
+    } ${extra}`;
 
   return (
     <div className="min-h-screen bg-[#060911] flex flex-col">
-      {errorMsg && (
-        <div className="bg-rose-500/15 border-b border-rose-500/30 text-rose-200 px-4 py-2.5 text-xs flex items-center justify-center gap-2">
-          <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
-          <span>{errorMsg}</span>
-        </div>
-      )}
-
       {justActivatedNotice && (
         <div className="bg-emerald-500/15 border-b border-emerald-500/35 text-emerald-200 px-4 py-2.5 text-xs flex items-center justify-center gap-2">
           <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
@@ -461,11 +942,7 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
 
       {showRedirectBanner && !autoRedirectCancelled && (
         <div className="bg-[#1D4ED8] text-white px-4 py-2.5 text-xs flex items-center justify-center gap-4">
-          <span>
-            {redirectAttempted
-              ? 'If your browser blocked automatic redirection, tap the button below.'
-              : 'Redirecting to live destination...'}
-          </span>
+          <span>{redirectBannerLabel}</span>
           <button
             type="button"
             onClick={() => setAutoRedirectCancelled(true)}
@@ -476,13 +953,607 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
         </div>
       )}
 
-      <div className="flex-1 flex flex-col [&>*]:flex-1">
+      <div className="flex-1 flex flex-col">
         {loading ? (
           <div className="flex-1 flex flex-col items-center justify-center p-8 gap-3">
             <Loader2 className="w-8 h-8 text-[#60A5FA] animate-spin" />
-            <p className="text-xs text-slate-400 font-mono">Resolving /q/{slug}...</p>
+            <p className="text-xs text-slate-400 font-mono">Loading card...</p>
           </div>
-        ) : isUnclaimedOrUnassigned && qr ? (
+        ) : fetchFailed || !qr ? (
+          /* Clean, User-Friendly Fallback Screen (No technical errors, no admin links) */
+          <div className="min-h-full bg-[#060911] flex items-center justify-center p-5">
+            <div className="w-full max-w-md bg-[#111827] border border-blue-500/25 rounded-3xl overflow-hidden shadow-2xl shadow-blue-950/50">
+              <div className="bg-gradient-to-br from-[#060911] via-[#0B1530] to-[#1D4ED8] px-6 py-5 border-b border-blue-400/20 flex items-center justify-between">
+                <div className="inline-flex items-center gap-2 font-display font-bold text-white text-sm">
+                  <span className="w-7 h-7 rounded-lg bg-gradient-to-br from-[#2563EB] to-[#1D4ED8] border border-blue-400/40 text-white flex items-center justify-center text-xs font-extrabold shadow-md">
+                    T
+                  </span>
+                  TAPZO
+                </div>
+                <span className="font-mono text-[11px] text-blue-100/80">Smart Card</span>
+              </div>
+
+              <div className="p-7 text-center">
+                <div className="w-12 h-12 rounded-2xl bg-[#060911] border border-slate-800 text-[#60A5FA] flex items-center justify-center mx-auto mb-4">
+                  {fetchFailed ? <WifiOff className="w-6 h-6" /> : <QrCode className="w-6 h-6" />}
+                </div>
+                <h1 className="text-lg font-bold text-white font-display">
+                  {fetchFailed ? 'Unable to Load Card Right Now' : 'QR Card Not Available'}
+                </h1>
+                <p className="text-sm text-slate-400 mt-2 leading-relaxed">
+                  {fetchFailed
+                    ? "We couldn't connect right now to load this QR card. Please check your connection and try again."
+                    : "This QR link isn't registered or is no longer available. Please double-check the code or contact the card issuer."}
+                </p>
+
+                {fetchFailed && (
+                  <button
+                    type="button"
+                    onClick={() => void resolveSlugScan()}
+                    className="mt-6 w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-semibold transition-colors cursor-pointer"
+                  >
+                    <RefreshCw className="w-4 h-4" />
+                    Try Again
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        ) : isSubscriptionSuspended ? (
+          /* Branded TAPZO Renewal Screen for Expired / Paused Subscription Cards */
+          (() => {
+            const cardDisplayName = getQrCardDisplayName(qr);
+            const shopDisplayName = getQrShopDisplayName(qr);
+            const selectedPlanMeta =
+              RENEWAL_PLANS.find((p) => p.key === selectedPlanKey) || RENEWAL_PLANS[2];
+            const selectedPlanPrice = renewalSettings.renewalPricing[selectedPlanKey] ?? 0;
+            const adminWaHref = renewalSettings.adminWhatsapp
+              ? buildWhatsAppUrl(
+                  renewalSettings.adminWhatsapp,
+                  `Hello, I want to renew my TAPZO card "${cardDisplayName}" (${qr.slug}) for ${selectedPlanMeta.label} (${formatInrPrice(selectedPlanPrice)}).`
+                )
+              : '';
+            const adminUpiHref = renewalSettings.adminUpiId
+              ? buildUpiUrl(
+                  renewalSettings.adminUpiId,
+                  renewalSettings.organizationName || 'TAPZO',
+                  selectedPlanPrice > 0 ? String(selectedPlanPrice) : undefined,
+                  `TAPZO Renewal ${qr.slug}`
+                )
+              : '';
+
+            return (
+              <div className="min-h-full bg-[#060911] flex items-center justify-center p-4 sm:p-6">
+                <div className="w-full max-w-lg bg-[#111827] border border-blue-500/30 rounded-3xl overflow-hidden shadow-2xl shadow-blue-950/50">
+                  <div className="bg-gradient-to-br from-[#060911] via-[#0B1530] to-[#1D4ED8] px-6 pt-6 pb-6 border-b border-blue-400/20">
+                    <div className="flex items-center justify-between mb-4">
+                      <div className="inline-flex items-center gap-2 font-display font-bold text-white text-sm">
+                        <span className="w-7 h-7 rounded-lg bg-gradient-to-br from-[#2563EB] to-[#1D4ED8] border border-blue-400/40 text-white flex items-center justify-center text-xs font-extrabold shadow-md">
+                          T
+                        </span>
+                        TAPZO Renewal
+                      </div>
+                      <span className="px-2.5 py-1 rounded-md bg-white/10 border border-white/20 font-mono text-[11px] text-blue-100">
+                        /q/{qr.slug}
+                      </span>
+                    </div>
+
+                    <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-amber-500/20 border border-amber-400/35 text-[11px] font-semibold text-amber-200 mb-3">
+                      <Calendar className="w-3.5 h-3.5 text-amber-300" />
+                      {qr.status === 'PAUSED' ? 'Subscription Paused' : 'Subscription Expired'}
+                    </div>
+
+                    <h1 className="text-xl font-bold text-white font-display leading-snug">
+                      Renew Your TAPZO Smart Card
+                    </h1>
+                    <p className="text-xs text-blue-100/80 mt-1.5 leading-relaxed">
+                      Complete a quick renewal transfer below and submit your UTR number to restore
+                      live card scans.
+                    </p>
+                  </div>
+
+                  {submittedRenewal ? (
+                    <div className="p-6 space-y-5 text-center">
+                      <div className="w-12 h-12 rounded-2xl bg-emerald-500/15 border border-emerald-500/35 text-emerald-400 flex items-center justify-center mx-auto">
+                        <CheckCircle2 className="w-6 h-6" />
+                      </div>
+                      <div>
+                        <h2 className="text-lg font-bold text-white font-display">
+                          Renewal Payment Submitted
+                        </h2>
+                        <p className="text-xs text-slate-300 mt-1.5 leading-relaxed">
+                          Payment details submitted. Your card will be activated shortly after admin
+                          verification.
+                        </p>
+                      </div>
+
+                      <div className="rounded-xl bg-[#060911] border border-slate-800 p-4 text-left text-xs space-y-2">
+                        <div className="flex justify-between gap-2">
+                          <span className="text-slate-500">Card Name</span>
+                          <span className="text-white font-semibold">{submittedRenewal.cardName}</span>
+                        </div>
+                        <div className="flex justify-between gap-2">
+                          <span className="text-slate-500">Plan</span>
+                          <span className="text-white font-semibold tabular-nums">
+                            {submittedRenewal.planLabel} ({formatInrPrice(submittedRenewal.price)})
+                          </span>
+                        </div>
+                        <div className="flex justify-between gap-2">
+                          <span className="text-slate-500">UTR Number</span>
+                          <span className="font-mono text-[#60A5FA] font-semibold">
+                            {submittedRenewal.utrNumber}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-[11px] text-slate-400">
+                        <Lock className="w-3 h-3 text-[#60A5FA]" />
+                        Submission locked to prevent duplicate requests
+                      </div>
+                    </div>
+                  ) : (
+                    <form onSubmit={handleRenewalSubmit} noValidate className="p-6 space-y-5">
+                      {/* Card & Admin Contact Summary */}
+                      <div className="rounded-2xl bg-[#060911] border border-slate-800 p-4 space-y-2.5 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-slate-400">Card Name</span>
+                          <span className="font-semibold text-white text-right">
+                            {cardDisplayName}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-slate-400">Client / Shop Name</span>
+                          <span className="font-medium text-slate-200 text-right">
+                            {shopDisplayName}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-slate-400 inline-flex items-center gap-1.5">
+                            <Activity className="w-3.5 h-3.5 text-[#60A5FA]" />
+                            Total Scans Recorded
+                          </span>
+                          <span className="font-mono font-semibold text-white tabular-nums">
+                            {qr.scanCount.toLocaleString()} scans
+                          </span>
+                        </div>
+                        {qr.expiresAt && (
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-slate-400">Validity Ended</span>
+                            <span className="font-mono text-amber-300">
+                              {formatExpiryDate(qr.expiresAt)}
+                            </span>
+                          </div>
+                        )}
+
+                        <div className="pt-2.5 border-t border-slate-800 space-y-2.5">
+                          {renewalSettings.adminWhatsapp && (
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div>
+                                <div className="text-[11px] text-slate-400">
+                                  Admin WhatsApp Number
+                                </div>
+                                <div className="font-mono text-white font-semibold">
+                                  {renewalSettings.adminWhatsapp}
+                                </div>
+                              </div>
+                              {adminWaHref && (
+                                <a
+                                  href={adminWaHref}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold"
+                                >
+                                  <MessageCircle className="w-3.5 h-3.5" />
+                                  WhatsApp Admin
+                                </a>
+                              )}
+                            </div>
+                          )}
+
+                          {renewalSettings.adminUpiId && (
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div>
+                                <div className="text-[11px] text-slate-400">Admin UPI ID</div>
+                                <div className="font-mono text-[#60A5FA] font-semibold">
+                                  {renewalSettings.adminUpiId}
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    navigator.clipboard?.writeText(renewalSettings.adminUpiId);
+                                    setCopiedAdminUpi(true);
+                                    window.setTimeout(() => setCopiedAdminUpi(false), 1800);
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-700 hover:border-blue-500/50 text-slate-200 text-[11px] font-medium cursor-pointer"
+                                >
+                                  {copiedAdminUpi ? (
+                                    <Check className="w-3 h-3 text-emerald-400" />
+                                  ) : (
+                                    <Copy className="w-3 h-3" />
+                                  )}
+                                  {copiedAdminUpi ? 'Copied' : 'Copy UPI'}
+                                </button>
+                                {adminUpiHref && (
+                                  <a
+                                    href={adminUpiHref}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-[11px] font-semibold"
+                                  >
+                                    <Wallet className="w-3 h-3" />
+                                    Pay via UPI
+                                  </a>
+                                )}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Validity Plan Selector */}
+                      <div>
+                        <div className="flex items-center justify-between mb-2">
+                          <span className="text-xs font-semibold text-slate-200">
+                            Select Renewal Validity Plan
+                          </span>
+                          <span className="text-xs font-bold text-[#60A5FA] tabular-nums">
+                            {formatInrPrice(selectedPlanPrice)}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-2 gap-2.5">
+                          {RENEWAL_PLANS.map((plan) => {
+                            const active = selectedPlanKey === plan.key;
+                            const price = renewalSettings.renewalPricing[plan.key] ?? 0;
+                            return (
+                              <button
+                                key={plan.key}
+                                type="button"
+                                onClick={() => setSelectedPlanKey(plan.key)}
+                                className={`p-3 rounded-xl border text-left transition-colors cursor-pointer ${
+                                  active
+                                    ? 'bg-[#2563EB]/20 border-[#3B82F6] text-white'
+                                    : 'bg-[#060911] border-slate-800 text-slate-300 hover:border-slate-700'
+                                }`}
+                              >
+                                <div className="text-xs font-semibold">{plan.label}</div>
+                                <div className="text-sm font-bold text-[#60A5FA] mt-0.5 tabular-nums">
+                                  {formatInrPrice(price)}
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {/* UTR Instruction & Confirmation Inputs */}
+                      <div className="space-y-3.5 pt-2 border-t border-slate-800">
+                        <p className="text-xs text-blue-100/90 bg-blue-500/10 border border-blue-500/30 rounded-xl p-3 leading-relaxed">
+                          {UTR_PAYMENT_INSTRUCTION}
+                        </p>
+
+                        <div>
+                          <label
+                            htmlFor="ren-utr"
+                            className="flex items-center gap-1.5 text-xs font-medium text-slate-200 mb-1.5"
+                          >
+                            <CreditCard className="w-3.5 h-3.5 text-[#60A5FA]" />
+                            UTR Number *
+                          </label>
+                          <input
+                            id="ren-utr"
+                            type="text"
+                            value={utrNumber}
+                            disabled={isSubmittingRenewal}
+                            onChange={(e) => {
+                              setUtrNumber(e.target.value);
+                              if (renewalError) setRenewalError(null);
+                            }}
+                            placeholder="e.g., 419283746512"
+                            maxLength={40}
+                            required
+                            className={inputClass(undefined, 'font-mono disabled:opacity-60')}
+                          />
+                        </div>
+
+                        <div>
+                          <label
+                            htmlFor="ren-client"
+                            className="flex items-center gap-1.5 text-xs font-medium text-slate-200 mb-1.5"
+                          >
+                            <User className="w-3.5 h-3.5 text-[#60A5FA]" />
+                            Client Name or Email *
+                          </label>
+                          <input
+                            id="ren-client"
+                            type="text"
+                            value={renewalClientInput}
+                            disabled={isSubmittingRenewal}
+                            onChange={(e) => {
+                              setRenewalClientInput(e.target.value);
+                              if (renewalError) setRenewalError(null);
+                            }}
+                            placeholder="Your name or email address"
+                            maxLength={160}
+                            required
+                            className={inputClass(undefined, 'disabled:opacity-60')}
+                          />
+                        </div>
+
+                        <div>
+                          <label
+                            htmlFor="ren-upi"
+                            className="flex items-center gap-1.5 text-xs font-medium text-slate-200 mb-1.5"
+                          >
+                            <Wallet className="w-3.5 h-3.5 text-[#60A5FA]" />
+                            Client UPI ID <span className="text-slate-500 font-normal">(Optional)</span>
+                          </label>
+                          <input
+                            id="ren-upi"
+                            type="text"
+                            value={renewalClientUpi}
+                            disabled={isSubmittingRenewal}
+                            onChange={(e) => {
+                              setRenewalClientUpi(e.target.value);
+                              if (renewalError) setRenewalError(null);
+                            }}
+                            placeholder="yourname@okaxis"
+                            maxLength={120}
+                            className={inputClass(undefined, 'font-mono disabled:opacity-60')}
+                          />
+                        </div>
+                      </div>
+
+                      {renewalError && (
+                        <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/35 text-rose-300 text-xs flex items-start gap-2">
+                          <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                          <span>{renewalError}</span>
+                        </div>
+                      )}
+
+                      <button
+                        type="submit"
+                        disabled={isSubmittingRenewal}
+                        aria-disabled={isSubmittingRenewal}
+                        className="w-full inline-flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-semibold shadow-lg shadow-blue-600/25 transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+                      >
+                        {isSubmittingRenewal ? (
+                          <>
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                            Submitting...
+                          </>
+                        ) : (
+                          <>
+                            <CheckCircle2 className="w-4 h-4" />
+                            Confirm Payment Submitted
+                          </>
+                        )}
+                      </button>
+                    </form>
+                  )}
+                </div>
+              </div>
+            );
+          })()
+        ) : isUnclaimedOrUnassigned ? (
+          needsClientSignIn ? (
+            /* Mandatory Client Sign-In Step before Card Setup */
+            <div className="min-h-full bg-[#060911] flex items-center justify-center p-4 sm:p-6">
+              <div className="w-full max-w-md bg-[#111827] border border-blue-500/30 rounded-3xl overflow-hidden shadow-2xl shadow-blue-950/50">
+                <div className="bg-gradient-to-br from-[#060911] via-[#0B1530] to-[#1D4ED8] px-6 pt-6 pb-6 border-b border-blue-400/20">
+                  <div className="flex items-center justify-between mb-4">
+                    <div className="inline-flex items-center gap-2 font-display font-bold text-white text-sm">
+                      <span className="w-7 h-7 rounded-lg bg-gradient-to-br from-[#2563EB] to-[#1D4ED8] border border-blue-400/40 text-white flex items-center justify-center text-xs font-extrabold shadow-md">
+                        T
+                      </span>
+                      TAPZO
+                    </div>
+                    <span className="px-2.5 py-1 rounded-md bg-white/10 border border-white/20 font-mono text-[11px] text-blue-100">
+                      /q/{qr.slug}
+                    </span>
+                  </div>
+
+                  <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-blue-500/20 border border-blue-400/30 text-[11px] font-medium text-blue-100 mb-3">
+                    <ShieldCheck className="w-3.5 h-3.5 text-[#60A5FA]" />
+                    Step 1 of 2 · Client Sign-In
+                  </div>
+
+                  <h1 className="text-xl font-bold text-white font-display leading-snug">
+                    Sign In to Activate Your Card
+                  </h1>
+                  <p className="text-xs text-blue-100/80 mt-1.5 leading-relaxed">
+                    Verify your contact details first to link this card and unlock setup. Your
+                    sign-in details remain private.
+                  </p>
+                </div>
+
+                <div className="p-6 space-y-4">
+                  <form onSubmit={handleClientSignInSubmit} noValidate className="space-y-4">
+                    <div className="grid grid-cols-2 gap-1.5 p-1 bg-[#060911] border border-slate-800 rounded-xl">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSignInMode('new');
+                          setSignInError(null);
+                          setShowSignInForgotPin(false);
+                        }}
+                        className={`inline-flex items-center justify-center gap-1.5 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+                          signInMode === 'new'
+                            ? 'bg-[#2563EB] text-white'
+                            : 'text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        <UserPlus className="w-3.5 h-3.5" />
+                        New Client
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSignInMode('existing');
+                          setSignInError(null);
+                        }}
+                        className={`inline-flex items-center justify-center gap-1.5 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+                          signInMode === 'existing'
+                            ? 'bg-[#2563EB] text-white'
+                            : 'text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        <UserCheck className="w-3.5 h-3.5" />
+                        Existing Client
+                      </button>
+                    </div>
+
+                    {signInMode === 'existing' && (
+                      <p className="text-[11px] text-slate-400 leading-relaxed">
+                        Enter your previously registered WhatsApp Number or Email along with your
+                        4-digit PIN to link this card to your existing TAPZO client profile.
+                      </p>
+                    )}
+
+                    <div>
+                      <label
+                        htmlFor="signin-whatsapp"
+                        className="flex items-center gap-1.5 text-xs font-medium text-slate-200 mb-1.5"
+                      >
+                        <MessageCircle className="w-3.5 h-3.5 text-emerald-400" />
+                        WhatsApp Number {signInMode === 'new' ? '*' : '(or Email below)'}
+                      </label>
+                      <input
+                        id="signin-whatsapp"
+                        type="tel"
+                        value={signInWhatsapp}
+                        onChange={(e) => {
+                          setSignInWhatsapp(e.target.value);
+                          if (signInError) setSignInError(null);
+                        }}
+                        onBlur={() => {
+                          if (!signInWhatsapp.trim()) return;
+                          const norm = normalizePhoneNumber(signInWhatsapp);
+                          if (norm) setSignInWhatsapp(norm);
+                        }}
+                        placeholder="+91 98201 44510"
+                        required={signInMode === 'new'}
+                        className={inputClass(undefined, 'font-mono')}
+                      />
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="signin-email"
+                        className="flex items-center gap-1.5 text-xs font-medium text-slate-200 mb-1.5"
+                      >
+                        <Mail className="w-3.5 h-3.5 text-[#60A5FA]" />
+                        Email {signInMode === 'new' ? '*' : '(Optional if WhatsApp entered)'}
+                      </label>
+                      <input
+                        id="signin-email"
+                        type="email"
+                        value={signInEmail}
+                        onChange={(e) => {
+                          setSignInEmail(e.target.value);
+                          if (signInError) setSignInError(null);
+                        }}
+                        placeholder="name@company.com"
+                        required={signInMode === 'new'}
+                        className={inputClass()}
+                      />
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between mb-1.5">
+                        <label
+                          htmlFor="signin-pin"
+                          className="flex items-center gap-1.5 text-xs font-medium text-slate-200"
+                        >
+                          <KeyRound className="w-3.5 h-3.5 text-[#60A5FA]" />
+                          {signInMode === 'new' ? 'Create 4-Digit PIN *' : 'Your 4-Digit PIN *'}
+                        </label>
+                        {signInMode === 'existing' && (
+                          <button
+                            type="button"
+                            onClick={() => setShowSignInForgotPin((prev) => !prev)}
+                            className="text-[11px] font-medium text-[#60A5FA] hover:text-white cursor-pointer"
+                          >
+                            {showSignInForgotPin ? 'Hide Forgot PIN' : 'Forgot PIN?'}
+                          </button>
+                        )}
+                      </div>
+                      <div className="relative">
+                        <input
+                          id="signin-pin"
+                          type={showSignInPin ? 'text' : 'password'}
+                          inputMode="numeric"
+                          maxLength={4}
+                          value={signInPin}
+                          onChange={(e) => {
+                            const digits = e.target.value.replace(/\D/g, '').slice(0, 4);
+                            setSignInPin(digits);
+                            if (signInError) setSignInError(null);
+                          }}
+                          placeholder="4-digit PIN (e.g. 4829)"
+                          required
+                          className={inputClass(
+                            undefined,
+                            'pr-10 font-mono tracking-[0.25em] placeholder:tracking-normal'
+                          )}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowSignInPin((prev) => !prev)}
+                          aria-label={showSignInPin ? 'Hide PIN' : 'Show PIN'}
+                          className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
+                        >
+                          {showSignInPin ? (
+                            <EyeOff className="w-4 h-4" />
+                          ) : (
+                            <Eye className="w-4 h-4" />
+                          )}
+                        </button>
+                      </div>
+                      <p className="text-[11px] text-slate-500 mt-1">
+                        {signInMode === 'new'
+                          ? 'Used later to edit your card or sign in to My Cards.'
+                          : 'Required to link and protect your account.'}
+                      </p>
+                    </div>
+
+                    {signInError && (
+                      <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/35 text-rose-300 text-xs flex items-start gap-2">
+                        <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                        <span>{signInError}</span>
+                      </div>
+                    )}
+
+                    <button
+                      type="submit"
+                      disabled={isSigningIn}
+                      className="w-full inline-flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-semibold shadow-lg shadow-blue-600/25 transition-colors cursor-pointer disabled:opacity-60"
+                    >
+                      {isSigningIn ? (
+                        <>
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                          Verifying Sign-In...
+                        </>
+                      ) : (
+                        <>
+                          <UserCheck className="w-4 h-4" />
+                          Continue to Card Setup
+                        </>
+                      )}
+                    </button>
+                  </form>
+
+                  {signInMode === 'existing' && showSignInForgotPin && (
+                    <ForgotPinPanel
+                      slug={qr.slug}
+                      initialWhatsapp={signInWhatsapp}
+                      initialEmail={signInEmail}
+                      onClose={() => setShowSignInForgotPin(false)}
+                    />
+                  )}
+                </div>
+              </div>
+            </div>
+          ) : (
           <div className="min-h-full bg-[#060911] flex items-center justify-center p-4 sm:p-6">
             <div
               className={`w-full ${
@@ -498,14 +1569,28 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
                     </span>
                     TAPZO
                   </div>
-                  <span className="px-2.5 py-1 rounded-md bg-white/10 border border-white/20 font-mono text-[11px] text-blue-100">
-                    /q/{qr.slug}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSignInError(null);
+                        setSignInPin('');
+                        setShowSignInForgotPin(false);
+                        setForceSignInStep(true);
+                      }}
+                      className="text-[11px] text-blue-200/80 hover:text-white underline cursor-pointer"
+                    >
+                      Switch client
+                    </button>
+                    <span className="px-2.5 py-1 rounded-md bg-white/10 border border-white/20 font-mono text-[11px] text-blue-100">
+                      /q/{qr.slug}
+                    </span>
+                  </div>
                 </div>
 
                 <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-blue-500/20 border border-blue-400/30 text-[11px] font-medium text-blue-100 mb-3">
                   <Sparkles className="w-3.5 h-3.5 text-[#60A5FA]" />
-                  Ready to Activate
+                  Step 2 of 2 · Ready to Activate
                 </div>
 
                 <h1 className="text-xl font-bold text-white font-display leading-snug">
@@ -517,7 +1602,7 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
               </div>
 
               {/* Standalone Mode-Specific Activation Form */}
-              <form onSubmit={handleActivateSubmit} className="p-6 space-y-4">
+              <form onSubmit={handleActivateSubmit} noValidate className="p-6 space-y-4">
                 {qr.mode === 'SMART_PROFILE' && (
                   <div className="space-y-4">
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -535,13 +1620,16 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
                           value={profileForm.fullName}
                           onChange={(e) => {
                             setProfileForm({ ...profileForm, fullName: e.target.value });
-                            if (claimError) setClaimError(null);
+                            clearFieldError('fullName');
                           }}
                           placeholder="Aarav Mehta"
                           maxLength={120}
                           required
-                          className={inputCls}
+                          className={inputClass('fullName')}
                         />
+                        {fieldErrors.fullName && (
+                          <p className="mt-1 text-xs text-rose-400">{fieldErrors.fullName}</p>
+                        )}
                       </div>
 
                       <div>
@@ -561,7 +1649,7 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
                           }
                           placeholder="Founder & Director"
                           maxLength={120}
-                          className={inputCls}
+                          className={inputClass()}
                         />
                       </div>
                     </div>
@@ -583,7 +1671,7 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
                         }
                         placeholder="Studio / Business Name"
                         maxLength={120}
-                        className={inputCls}
+                        className={inputClass()}
                       />
                     </div>
 
@@ -602,7 +1690,7 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
                         onChange={(e) => setProfileForm({ ...profileForm, bio: e.target.value })}
                         placeholder="Short intro displayed on your digital card..."
                         maxLength={500}
-                        className={inputCls}
+                        className={inputClass()}
                       />
                     </div>
 
@@ -624,7 +1712,10 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
                             />
                             <button
                               type="button"
-                              onClick={() => setProfileForm({ ...profileForm, avatarUrl: '' })}
+                              onClick={() => {
+                                setProfileForm({ ...profileForm, avatarUrl: '' });
+                                clearFieldError('avatarUrl');
+                              }}
                               title="Remove photo"
                               className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-slate-900 border border-slate-700 text-slate-300 hover:text-white flex items-center justify-center cursor-pointer"
                             >
@@ -642,14 +1733,23 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
                           }
                           onChange={(e) => {
                             setProfileForm({ ...profileForm, avatarUrl: e.target.value });
-                            if (claimError) setClaimError(null);
+                            clearFieldError('avatarUrl');
+                          }}
+                          onBlur={() => {
+                            const raw = profileForm.avatarUrl.trim();
+                            if (raw && !raw.startsWith('data:image/')) {
+                              setProfileForm((prev) => ({
+                                ...prev,
+                                avatarUrl: formatWebUrlInput(raw),
+                              }));
+                            }
                           }}
                           placeholder={
                             profileForm.avatarUrl.startsWith('data:image/')
                               ? 'Uploaded photo ready (or paste image URL)'
                               : 'https://... or upload photo'
                           }
-                          className="flex-1 min-w-[180px] px-3.5 py-2.5 text-sm bg-[#060911] border border-slate-800 rounded-xl text-white placeholder:text-slate-500 focus:outline-none focus:border-[#3B82F6]"
+                          className={`flex-1 min-w-[180px] ${inputClass('avatarUrl')}`}
                         />
                         <label className="inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-medium rounded-xl border border-slate-700 bg-[#060911] hover:border-[#3B82F6] text-slate-200 cursor-pointer shrink-0">
                           <Upload className="w-3.5 h-3.5 text-[#60A5FA]" />
@@ -662,6 +1762,9 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
                           />
                         </label>
                       </div>
+                      {fieldErrors.avatarUrl && (
+                        <p className="mt-1 text-xs text-rose-400">{fieldErrors.avatarUrl}</p>
+                      )}
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -677,12 +1780,17 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
                           id="sp-phone"
                           type="tel"
                           value={profileForm.phone}
-                          onChange={(e) =>
-                            setProfileForm({ ...profileForm, phone: e.target.value })
-                          }
+                          onChange={(e) => {
+                            setProfileForm({ ...profileForm, phone: e.target.value });
+                            clearFieldError('phone');
+                          }}
+                          onBlur={() => handleProfilePhoneBlur('phone')}
                           placeholder="+91 98201 44510"
-                          className={inputCls}
+                          className={inputClass('phone')}
                         />
+                        {fieldErrors.phone && (
+                          <p className="mt-1 text-xs text-rose-400">{fieldErrors.phone}</p>
+                        )}
                       </div>
 
                       <div>
@@ -697,12 +1805,17 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
                           id="sp-whatsapp"
                           type="tel"
                           value={profileForm.whatsapp}
-                          onChange={(e) =>
-                            setProfileForm({ ...profileForm, whatsapp: e.target.value })
-                          }
+                          onChange={(e) => {
+                            setProfileForm({ ...profileForm, whatsapp: e.target.value });
+                            clearFieldError('whatsapp');
+                          }}
+                          onBlur={() => handleProfilePhoneBlur('whatsapp')}
                           placeholder="+91 98201 44510"
-                          className={inputCls}
+                          className={inputClass('whatsapp')}
                         />
+                        {fieldErrors.whatsapp && (
+                          <p className="mt-1 text-xs text-rose-400">{fieldErrors.whatsapp}</p>
+                        )}
                       </div>
 
                       <div>
@@ -717,12 +1830,25 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
                           id="sp-email"
                           type="email"
                           value={profileForm.email}
-                          onChange={(e) =>
-                            setProfileForm({ ...profileForm, email: e.target.value })
-                          }
+                          onChange={(e) => {
+                            setProfileForm({ ...profileForm, email: e.target.value });
+                            clearFieldError('email');
+                          }}
+                          onBlur={() => {
+                            const trimmed = profileForm.email.trim();
+                            if (trimmed && !isValidEmail(trimmed)) {
+                              setFieldErrors((prev) => ({
+                                ...prev,
+                                email: 'Enter a valid Email address (e.g., name@company.com).',
+                              }));
+                            }
+                          }}
                           placeholder="name@company.com"
-                          className={inputCls}
+                          className={inputClass('email')}
                         />
+                        {fieldErrors.email && (
+                          <p className="mt-1 text-xs text-rose-400">{fieldErrors.email}</p>
+                        )}
                       </div>
 
                       <div>
@@ -738,12 +1864,17 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
                           type="text"
                           inputMode="url"
                           value={profileForm.website}
-                          onChange={(e) =>
-                            setProfileForm({ ...profileForm, website: e.target.value })
-                          }
+                          onChange={(e) => {
+                            setProfileForm({ ...profileForm, website: e.target.value });
+                            clearFieldError('website');
+                          }}
+                          onBlur={() => handleProfileUrlBlur('website')}
                           placeholder="https://yourwebsite.com"
-                          className={`${inputCls} font-mono`}
+                          className={inputClass('website', 'font-mono')}
                         />
+                        {fieldErrors.website && (
+                          <p className="mt-1 text-xs text-rose-400">{fieldErrors.website}</p>
+                        )}
                       </div>
 
                       <div>
@@ -758,12 +1889,28 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
                           id="sp-upi"
                           type="text"
                           value={profileForm.upiId}
-                          onChange={(e) =>
-                            setProfileForm({ ...profileForm, upiId: e.target.value })
-                          }
+                          onChange={(e) => {
+                            setProfileForm({ ...profileForm, upiId: e.target.value });
+                            clearFieldError('upiId');
+                          }}
+                          onBlur={() => {
+                            const trimmed = profileForm.upiId.trim();
+                            if (trimmed) {
+                              setProfileForm((prev) => ({ ...prev, upiId: trimmed }));
+                              if (!isValidUpiId(trimmed)) {
+                                setFieldErrors((prev) => ({
+                                  ...prev,
+                                  upiId: 'Enter a valid UPI ID containing "@" (e.g., name@okaxis).',
+                                }));
+                              }
+                            }
+                          }}
                           placeholder="name@okaxis"
-                          className={`${inputCls} font-mono`}
+                          className={inputClass('upiId', 'font-mono')}
                         />
+                        {fieldErrors.upiId && (
+                          <p className="mt-1 text-xs text-rose-400">{fieldErrors.upiId}</p>
+                        )}
                       </div>
 
                       <div>
@@ -779,12 +1926,17 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
                           type="text"
                           inputMode="url"
                           value={profileForm.instagram}
-                          onChange={(e) =>
-                            setProfileForm({ ...profileForm, instagram: e.target.value })
-                          }
+                          onChange={(e) => {
+                            setProfileForm({ ...profileForm, instagram: e.target.value });
+                            clearFieldError('instagram');
+                          }}
+                          onBlur={() => handleProfileUrlBlur('instagram')}
                           placeholder="https://instagram.com/..."
-                          className={inputCls}
+                          className={inputClass('instagram')}
                         />
+                        {fieldErrors.instagram && (
+                          <p className="mt-1 text-xs text-rose-400">{fieldErrors.instagram}</p>
+                        )}
                       </div>
 
                       <div>
@@ -800,12 +1952,17 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
                           type="text"
                           inputMode="url"
                           value={profileForm.linkedin}
-                          onChange={(e) =>
-                            setProfileForm({ ...profileForm, linkedin: e.target.value })
-                          }
+                          onChange={(e) => {
+                            setProfileForm({ ...profileForm, linkedin: e.target.value });
+                            clearFieldError('linkedin');
+                          }}
+                          onBlur={() => handleProfileUrlBlur('linkedin')}
                           placeholder="https://linkedin.com/in/..."
-                          className={inputCls}
+                          className={inputClass('linkedin')}
                         />
+                        {fieldErrors.linkedin && (
+                          <p className="mt-1 text-xs text-rose-400">{fieldErrors.linkedin}</p>
+                        )}
                       </div>
 
                       <div>
@@ -821,12 +1978,17 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
                           type="text"
                           inputMode="url"
                           value={profileForm.youtube}
-                          onChange={(e) =>
-                            setProfileForm({ ...profileForm, youtube: e.target.value })
-                          }
+                          onChange={(e) => {
+                            setProfileForm({ ...profileForm, youtube: e.target.value });
+                            clearFieldError('youtube');
+                          }}
+                          onBlur={() => handleProfileUrlBlur('youtube')}
                           placeholder="https://youtube.com/@..."
-                          className={inputCls}
+                          className={inputClass('youtube')}
                         />
+                        {fieldErrors.youtube && (
+                          <p className="mt-1 text-xs text-rose-400">{fieldErrors.youtube}</p>
+                        )}
                       </div>
                     </div>
 
@@ -843,12 +2005,17 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
                         type="text"
                         inputMode="url"
                         value={profileForm.googleMaps}
-                        onChange={(e) =>
-                          setProfileForm({ ...profileForm, googleMaps: e.target.value })
-                        }
+                        onChange={(e) => {
+                          setProfileForm({ ...profileForm, googleMaps: e.target.value });
+                          clearFieldError('googleMaps');
+                        }}
+                        onBlur={() => handleProfileUrlBlur('googleMaps')}
                         placeholder="https://maps.google.com/?q=..."
-                        className={inputCls}
+                        className={inputClass('googleMaps')}
                       />
+                      {fieldErrors.googleMaps && (
+                        <p className="mt-1 text-xs text-rose-400">{fieldErrors.googleMaps}</p>
+                      )}
                     </div>
                   </div>
                 )}
@@ -869,13 +2036,16 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
                         value={redirectTitle}
                         onChange={(e) => {
                           setRedirectTitle(e.target.value);
-                          if (claimError) setClaimError(null);
+                          clearFieldError('redirectTitle');
                         }}
                         placeholder="e.g., Blue Bottle Cafe — Digital Menu"
                         maxLength={120}
                         required
-                        className={inputCls}
+                        className={inputClass('redirectTitle')}
                       />
+                      {fieldErrors.redirectTitle && (
+                        <p className="mt-1 text-xs text-rose-400">{fieldErrors.redirectTitle}</p>
+                      )}
                     </div>
 
                     <div>
@@ -894,12 +2064,32 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
                         value={redirectUrl}
                         onChange={(e) => {
                           setRedirectUrl(e.target.value);
-                          if (claimError) setClaimError(null);
+                          clearFieldError('redirectUrl');
+                        }}
+                        onBlur={() => {
+                          const raw = redirectUrl.trim();
+                          if (!raw) return;
+                          const formatted = formatWebUrlInput(raw);
+                          const check = validateUrl(formatted, ['https:', 'http:'], true);
+                          setRedirectUrl(
+                            check.valid && check.normalized ? check.normalized : formatted
+                          );
+                          if (!check.valid) {
+                            setFieldErrors((prev) => ({
+                              ...prev,
+                              redirectUrl:
+                                check.error ||
+                                'Enter a valid Website URL (e.g., https://yourbusiness.com).',
+                            }));
+                          }
                         }}
                         placeholder="https://yourwebsite.com"
                         required
-                        className={`${inputCls} font-mono`}
+                        className={inputClass('redirectUrl', 'font-mono')}
                       />
+                      {fieldErrors.redirectUrl && (
+                        <p className="mt-1 text-xs text-rose-400">{fieldErrors.redirectUrl}</p>
+                      )}
                     </div>
                   </div>
                 )}
@@ -920,13 +2110,16 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
                         value={waName}
                         onChange={(e) => {
                           setWaName(e.target.value);
-                          if (claimError) setClaimError(null);
+                          clearFieldError('waName');
                         }}
                         placeholder="e.g., Aarav Mehta or Cafe Aroma"
                         maxLength={120}
                         required
-                        className={inputCls}
+                        className={inputClass('waName')}
                       />
+                      {fieldErrors.waName && (
+                        <p className="mt-1 text-xs text-rose-400">{fieldErrors.waName}</p>
+                      )}
                     </div>
 
                     <div>
@@ -943,12 +2136,27 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
                         value={waNumber}
                         onChange={(e) => {
                           setWaNumber(e.target.value);
-                          if (claimError) setClaimError(null);
+                          clearFieldError('waNumber');
+                        }}
+                        onBlur={() => {
+                          if (!waNumber.trim()) return;
+                          const normalized = normalizePhoneNumber(waNumber);
+                          if (normalized) setWaNumber(normalized);
+                          if (!isValidPhone(normalized)) {
+                            setFieldErrors((prev) => ({
+                              ...prev,
+                              waNumber:
+                                'Enter a valid WhatsApp Number with country code (7–15 digits).',
+                            }));
+                          }
                         }}
                         placeholder="+91 98201 44510"
                         required
-                        className={`${inputCls} font-mono`}
+                        className={inputClass('waNumber', 'font-mono')}
                       />
+                      {fieldErrors.waNumber && (
+                        <p className="mt-1 text-xs text-rose-400">{fieldErrors.waNumber}</p>
+                      )}
                     </div>
                   </div>
                 )}
@@ -969,13 +2177,16 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
                         value={upiName}
                         onChange={(e) => {
                           setUpiName(e.target.value);
-                          if (claimError) setClaimError(null);
+                          clearFieldError('upiName');
                         }}
                         placeholder="e.g., Sharma Traders"
                         maxLength={120}
                         required
-                        className={inputCls}
+                        className={inputClass('upiName')}
                       />
+                      {fieldErrors.upiName && (
+                        <p className="mt-1 text-xs text-rose-400">{fieldErrors.upiName}</p>
+                      )}
                     </div>
 
                     <div>
@@ -992,13 +2203,28 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
                         value={upiIdInput}
                         onChange={(e) => {
                           setUpiIdInput(e.target.value);
-                          if (claimError) setClaimError(null);
+                          clearFieldError('upiIdInput');
+                        }}
+                        onBlur={() => {
+                          const trimmed = upiIdInput.trim();
+                          if (!trimmed) return;
+                          setUpiIdInput(trimmed);
+                          if (!isValidUpiId(trimmed)) {
+                            setFieldErrors((prev) => ({
+                              ...prev,
+                              upiIdInput:
+                                'Enter a valid UPI ID containing "@" (e.g., business@icici).',
+                            }));
+                          }
                         }}
                         placeholder="business@icici"
                         maxLength={120}
                         required
-                        className={`${inputCls} font-mono`}
+                        className={inputClass('upiIdInput', 'font-mono')}
                       />
+                      {fieldErrors.upiIdInput && (
+                        <p className="mt-1 text-xs text-rose-400">{fieldErrors.upiIdInput}</p>
+                      )}
                     </div>
                   </div>
                 )}
@@ -1040,29 +2266,286 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
               </form>
             </div>
           </div>
+          )
+        ) : isEditingOwnedCard && verifiedOwnerAuth ? (
+          <div className="min-h-full bg-[#060911] flex items-center justify-center p-4 sm:p-6">
+            <div
+              className={`w-full ${
+                qr.mode === 'SMART_PROFILE' ? 'max-w-xl' : 'max-w-md'
+              } bg-[#111827] border border-blue-500/30 rounded-3xl overflow-hidden shadow-2xl shadow-blue-950/50`}
+            >
+              <div className="bg-gradient-to-br from-[#060911] via-[#0B1530] to-[#1D4ED8] px-6 pt-6 pb-5 border-b border-blue-400/20">
+                <div className="flex items-center justify-between mb-3">
+                  <div className="inline-flex items-center gap-2 font-display font-bold text-white text-sm">
+                    <span className="w-7 h-7 rounded-lg bg-gradient-to-br from-[#2563EB] to-[#1D4ED8] border border-blue-400/40 text-white flex items-center justify-center text-xs font-extrabold shadow-md">
+                      T
+                    </span>
+                    TAPZO
+                  </div>
+                  <span className="px-2.5 py-1 rounded-md bg-white/10 border border-white/20 font-mono text-[11px] text-blue-100">
+                    /q/{qr.slug}
+                  </span>
+                </div>
+                <h1 className="text-xl font-bold text-white font-display leading-snug">
+                  Edit Your Live TAPZO Card
+                </h1>
+                <p className="text-xs text-blue-100/80 mt-1 leading-relaxed">
+                  Changes save directly to Supabase and appear immediately on future scans.
+                </p>
+              </div>
+
+              <div className="p-6">
+                <PublicCardEditForm
+                  qr={qr}
+                  submitLabel="Save Card Updates"
+                  onCancel={() => {
+                    setIsEditingOwnedCard(false);
+                    setVerifiedOwnerAuth(null);
+                  }}
+                  onSubmit={handleSaveOwnedCard}
+                />
+              </div>
+            </div>
+          </div>
         ) : (
-          <SmartCardRenderer qr={qr} slug={slug} />
+          <SmartCardRenderer
+            qr={qr}
+            slug={slug}
+            footerActions={
+              qr &&
+              qr.status === 'ACTIVE' &&
+              !isUnclaimedOrUnassigned &&
+              !isSubscriptionSuspended ? (
+                <div className="flex flex-col items-center gap-3">
+                  {qr.mode === 'REDIRECT_URL' && safeRedirectDestination && redirectAttempted && (
+                    <a
+                      href={safeRedirectDestination}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 text-xs font-medium text-[#60A5FA] hover:underline"
+                    >
+                      Open {safeRedirectDestination}
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+                  )}
+
+                  <div className="w-full rounded-2xl bg-[#111827] border border-slate-800 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAutoRedirectCancelled(true);
+                        setOwnerError(null);
+                        setOwnerShowForgotPin(false);
+                        setOwnerAuthOpen(true);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#2563EB]/15 hover:bg-[#2563EB]/25 border border-blue-500/35 text-xs font-semibold text-white transition-colors cursor-pointer"
+                    >
+                      <Edit3 className="w-3.5 h-3.5 text-[#60A5FA]" />
+                      Owner? Edit Card
+                    </button>
+
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAutoRedirectCancelled(true);
+                          setOwnerError(null);
+                          setOwnerShowForgotPin(true);
+                          setOwnerAuthOpen(true);
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-700 hover:border-blue-500/40 text-xs font-medium text-[#60A5FA] hover:text-white transition-colors cursor-pointer"
+                      >
+                        <KeyRound className="w-3 h-3" />
+                        Forgot PIN?
+                      </button>
+
+                      {onOpenMyCards ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAutoRedirectCancelled(true);
+                            onOpenMyCards();
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-700 hover:border-blue-500/40 text-xs font-medium text-slate-300 hover:text-white transition-colors cursor-pointer"
+                        >
+                          <Layers className="w-3 h-3 text-[#60A5FA]" />
+                          My Cards
+                        </button>
+                      ) : (
+                        <a
+                          href="/my-cards"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-700 hover:border-blue-500/40 text-xs font-medium text-slate-300 hover:text-white transition-colors"
+                        >
+                          <Layers className="w-3 h-3 text-[#60A5FA]" />
+                          My Cards
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              ) : undefined
+            }
+          />
         )}
       </div>
 
-      {qr &&
-        qr.status === 'ACTIVE' &&
-        !isUnclaimedOrUnassigned &&
-        qr.mode === 'REDIRECT_URL' &&
-        safeRedirectDestination &&
-        redirectAttempted && (
-          <div className="pb-6 text-center">
-            <a
-              href={safeRedirectDestination}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-[#60A5FA] hover:underline"
-            >
-              Open {safeRedirectDestination}
-              <ExternalLink className="w-3.5 h-3.5" />
-            </a>
+      {/* Owner PIN Prompt Modal for Direct Card Editing */}
+      {ownerAuthOpen && qr && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="owner-pin-modal-title"
+        >
+          <div className="w-full max-w-md bg-[#111827] border border-blue-500/35 rounded-3xl shadow-2xl overflow-hidden">
+            <div className="px-6 py-4 bg-[#0B0F19] border-b border-slate-800 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-lg bg-[#2563EB]/20 border border-blue-500/35 text-[#60A5FA] flex items-center justify-center">
+                  <KeyRound className="w-4 h-4" />
+                </div>
+                <div>
+                  <h2
+                    id="owner-pin-modal-title"
+                    className="text-sm font-bold text-white font-display"
+                  >
+                    Owner Verification · /q/{qr.slug}
+                  </h2>
+                  <p className="text-[11px] text-slate-400">
+                    Enter your 4-digit PIN to edit this live card.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setOwnerAuthOpen(false)}
+                aria-label="Close owner verification"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4">
+              <form onSubmit={handleVerifyOwnerPinSubmit} noValidate className="space-y-4">
+                <div>
+                  <label
+                    htmlFor="owner-contact-input"
+                    className="block text-xs font-medium text-slate-200 mb-1.5"
+                  >
+                    Registered WhatsApp or Email{' '}
+                    <span className="text-slate-500 font-normal">(Optional)</span>
+                  </label>
+                  <input
+                    id="owner-contact-input"
+                    type="text"
+                    value={ownerContact}
+                    onChange={(e) => {
+                      setOwnerContact(e.target.value);
+                      if (ownerError) setOwnerError(null);
+                    }}
+                    placeholder="+91 98201 44510 or name@company.com"
+                    className={inputClass()}
+                  />
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label
+                      htmlFor="owner-pin-input"
+                      className="flex items-center gap-1.5 text-xs font-medium text-slate-200"
+                    >
+                      <Lock className="w-3.5 h-3.5 text-[#60A5FA]" />
+                      4-Digit PIN *
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setOwnerShowForgotPin((prev) => !prev)}
+                      className="text-[11px] font-medium text-[#60A5FA] hover:text-white cursor-pointer"
+                    >
+                      {ownerShowForgotPin ? 'Hide Forgot PIN' : 'Forgot PIN?'}
+                    </button>
+                  </div>
+                  <div className="relative">
+                    <input
+                      id="owner-pin-input"
+                      type={showOwnerPin ? 'text' : 'password'}
+                      inputMode="numeric"
+                      maxLength={4}
+                      value={ownerPin}
+                      onChange={(e) => {
+                        const digits = e.target.value.replace(/\D/g, '').slice(0, 4);
+                        setOwnerPin(digits);
+                        if (ownerError) setOwnerError(null);
+                      }}
+                      placeholder="Enter 4-digit PIN"
+                      required
+                      className={inputClass(
+                        undefined,
+                        'pr-10 font-mono tracking-[0.25em] placeholder:tracking-normal'
+                      )}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowOwnerPin((prev) => !prev)}
+                      aria-label={showOwnerPin ? 'Hide PIN' : 'Show PIN'}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
+                    >
+                      {showOwnerPin ? (
+                        <EyeOff className="w-4 h-4" />
+                      ) : (
+                        <Eye className="w-4 h-4" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                {ownerError && (
+                  <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/35 text-rose-300 text-xs flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                    <span>{ownerError}</span>
+                  </div>
+                )}
+
+                <div className="flex items-center justify-end gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setOwnerAuthOpen(false)}
+                    className="px-4 py-2.5 rounded-xl border border-slate-700 text-xs font-semibold text-slate-300 hover:text-white cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={ownerVerifying}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
+                  >
+                    {ownerVerifying ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        Verifying...
+                      </>
+                    ) : (
+                      <>
+                        <ShieldCheck className="w-3.5 h-3.5" />
+                        Unlock Editor
+                      </>
+                    )}
+                  </button>
+                </div>
+              </form>
+
+              {ownerShowForgotPin && (
+                <ForgotPinPanel
+                  slug={qr.slug}
+                  initialWhatsapp={ownerContact.includes('@') ? '' : ownerContact}
+                  initialEmail={ownerContact.includes('@') ? ownerContact : ''}
+                  onClose={() => setOwnerShowForgotPin(false)}
+                />
+              )}
+            </div>
           </div>
-        )}
+        </div>
+      )}
     </div>
   );
 };

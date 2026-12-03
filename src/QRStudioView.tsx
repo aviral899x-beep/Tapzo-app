@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   Check,
   CopyPlus,
+  FileSpreadsheet,
   Globe,
   Loader2,
   Lock,
@@ -14,9 +15,10 @@ import {
   UserCheck,
   Wallet,
 } from 'lucide-react';
-import { InteractiveQRPreview } from './InteractiveQRPreview';
-import { PublicDomainWarningBanner } from './PublicDomainWarningBanner';
-import { SmartCardRenderer } from './SmartCardRenderer';
+import { InteractiveQRPreview } from '../components/InteractiveQRPreview';
+import { PublicDomainWarningBanner } from '../components/PublicDomainWarningBanner';
+import { SlugReferenceSheet } from '../components/SlugReferenceSheet';
+import { SmartCardRenderer } from '../components/SmartCardRenderer';
 import {
   createEmptyProfile,
   DEFAULT_AVATARS,
@@ -24,9 +26,10 @@ import {
   generateUniqueSlug,
   normalizeCustomization,
   qrService,
-} from './qrService';
+} from '../services/qrService';
 import {
   AppSettings,
+  CardBillingType,
   CardTheme,
   DynamicQR,
   QRCustomization,
@@ -37,18 +40,21 @@ import {
   SmartProfileData,
   UpiData,
   WhatsAppData,
-} from './types/qr';
+} from '../types/qr';
+import { formatExpiryDate } from '../utils/subscription';
 import {
   buildUpiUrl,
   buildWhatsAppUrl,
   isValidEmail,
   isValidPhone,
   isValidUpiId,
+  normalizePhoneNumber,
   validateUrl,
-} from './validation';
+} from '../utils/validation';
 
 interface QRStudioViewProps {
   existingQr?: DynamicQR;
+  allQrs: DynamicQR[];
   allSlugs: Set<string>;
   settings: AppSettings;
   onSave: (
@@ -58,6 +64,8 @@ interface QRStudioViewProps {
     editId?: string
   ) => Promise<DynamicQR | null>;
   onDuplicateQR?: (id: string) => Promise<void> | void;
+  onUpdateNote: (id: string, note: string) => Promise<void>;
+  onSelectEditQr?: (id: string) => void;
   onCancel: () => void;
   onSimulateScan: (qr: DynamicQR) => void;
   onOpenPrintStudio: (qrIds: string[]) => void;
@@ -98,10 +106,13 @@ const MODE_OPTIONS: Array<{
 
 export const QRStudioView: React.FC<QRStudioViewProps> = ({
   existingQr,
+  allQrs,
   allSlugs,
   settings,
   onSave,
   onDuplicateQR,
+  onUpdateNote,
+  onSelectEditQr,
   onCancel,
   onSimulateScan,
   onOpenPrintStudio,
@@ -113,6 +124,7 @@ export const QRStudioView: React.FC<QRStudioViewProps> = ({
   );
   const [title, setTitle] = useState(existingQr?.title || '');
   const [clientName, setClientName] = useState(existingQr?.clientName || '');
+  const [note, setNote] = useState(existingQr?.note || '');
   const [mode, setMode] = useState<QRMode>(existingQr?.mode || 'SMART_PROFILE');
   const [status, setStatus] = useState<QRStatus>(existingQr?.status || 'ACTIVE');
   const [priorityTier, setPriorityTier] = useState<QRTier>(
@@ -120,6 +132,9 @@ export const QRStudioView: React.FC<QRStudioViewProps> = ({
   );
   const [isClaimed, setIsClaimed] = useState<boolean>(
     existingQr ? existingQr.isClaimed !== false : true
+  );
+  const [cardType, setCardType] = useState<CardBillingType>(
+    existingQr?.cardType || 'NON_SUBSCRIPTION'
   );
 
   const [profile, setProfile] = useState<SmartProfileData>(() =>
@@ -145,6 +160,7 @@ export const QRStudioView: React.FC<QRStudioViewProps> = ({
   );
 
   const [previewTab, setPreviewTab] = useState<'qr' | 'card'>('qr');
+  const [showSlugSheet, setShowSlugSheet] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [savedNotice, setSavedNotice] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -154,10 +170,12 @@ export const QRStudioView: React.FC<QRStudioViewProps> = ({
       setSlug(existingQr.slug);
       setTitle(existingQr.title);
       setClientName(existingQr.clientName);
+      setNote(existingQr.note || '');
       setMode(existingQr.mode);
       setStatus(existingQr.status);
       setPriorityTier(existingQr.priorityTier || 'STANDARD');
       setIsClaimed(existingQr.isClaimed !== false);
+      setCardType(existingQr.cardType || 'NON_SUBSCRIPTION');
       setProfile({ ...existingQr.profile });
       setRedirect({ ...existingQr.redirect });
       setWhatsapp({ ...existingQr.whatsapp });
@@ -168,10 +186,12 @@ export const QRStudioView: React.FC<QRStudioViewProps> = ({
       setSlug(generateUniqueSlug(allSlugs));
       setTitle('');
       setClientName('');
+      setNote('');
       setMode('SMART_PROFILE');
       setStatus('ACTIVE');
       setPriorityTier('STANDARD');
       setIsClaimed(true);
+      setCardType('NON_SUBSCRIPTION');
       setProfile(createEmptyProfile());
       setRedirect({ targetUrl: '', fallbackUrl: '' });
       setWhatsapp({ phone: '', message: '' });
@@ -181,6 +201,12 @@ export const QRStudioView: React.FC<QRStudioViewProps> = ({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [existingQr?.id]);
+
+  useEffect(() => {
+    if (existingQr) {
+      setNote(existingQr.note || '');
+    }
+  }, [existingQr?.id, existingQr?.note]);
 
   const resolverUrl = useMemo(
     () => qrService.getResolverUrl(slug, settings),
@@ -224,8 +250,13 @@ export const QRStudioView: React.FC<QRStudioViewProps> = ({
       priorityTier,
       assigned: effectiveDraftClaimed,
       isClaimed: effectiveDraftClaimed,
+      cardType,
+      validityMonths: cardType === 'SUBSCRIPTION' ? existingQr?.validityMonths || 6 : undefined,
+      activatedAt: existingQr?.activatedAt,
+      expiresAt: existingQr?.expiresAt,
       batchId: existingQr?.batchId,
       batchName: existingQr?.batchName,
+      note: note.trim(),
       profile,
       redirect,
       whatsapp,
@@ -244,6 +275,7 @@ export const QRStudioView: React.FC<QRStudioViewProps> = ({
       status,
       priorityTier,
       effectiveDraftClaimed,
+      cardType,
       profile,
       redirect,
       whatsapp,
@@ -424,11 +456,20 @@ export const QRStudioView: React.FC<QRStudioViewProps> = ({
           priorityTier,
           assigned: effectiveClaimed,
           isClaimed: effectiveClaimed,
+          cardType,
+          validityMonths: cardType === 'SUBSCRIPTION' ? existingQr?.validityMonths || 6 : undefined,
+          activatedAt: existingQr?.activatedAt,
+          expiresAt: existingQr?.expiresAt,
+          clientSignIn: existingQr?.clientSignIn,
+          renewalRequests: existingQr?.renewalRequests,
           batchId: existingQr?.batchId,
           batchName: existingQr?.batchName,
+          note: note.trim().slice(0, 240),
           profile: effectiveClaimed
             ? {
                 ...profile,
+                phone: normalizePhoneNumber(profile.phone),
+                whatsapp: normalizePhoneNumber(profile.whatsapp),
                 website: normalizeWeb(profile.website),
                 instagram: normalizeWeb(profile.instagram),
                 linkedin: normalizeWeb(profile.linkedin),
@@ -447,7 +488,9 @@ export const QRStudioView: React.FC<QRStudioViewProps> = ({
                 fallbackUrl: normalizeWeb(redirect.fallbackUrl),
               }
             : { targetUrl: '', fallbackUrl: '' },
-          whatsapp: effectiveClaimed ? whatsapp : { phone: '', message: '' },
+          whatsapp: effectiveClaimed
+            ? { ...whatsapp, phone: normalizePhoneNumber(whatsapp.phone) }
+            : { phone: '', message: '' },
           upi: effectiveClaimed ? upi : { upiId: '', payeeName: '', amount: '', note: '' },
           customization: normalizeCustomization(customization),
         },
@@ -463,6 +506,33 @@ export const QRStudioView: React.FC<QRStudioViewProps> = ({
       setIsSaving(false);
     }
   };
+
+  if (showSlugSheet) {
+    return (
+      <div className="space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-4 no-print">
+          <button
+            type="button"
+            onClick={() => setShowSlugSheet(false)}
+            className="inline-flex items-center gap-2 text-sm font-medium text-slate-400 hover:text-white cursor-pointer"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            Back to QR Editor
+          </button>
+        </div>
+
+        <SlugReferenceSheet
+          qrs={allQrs}
+          settings={settings}
+          onUpdateNote={onUpdateNote}
+          onSelectQr={(id) => {
+            setShowSlugSheet(false);
+            onSelectEditQr?.(id);
+          }}
+        />
+      </div>
+    );
+  }
 
   return (
     <form onSubmit={handleSubmit} className="space-y-6">
@@ -484,6 +554,14 @@ export const QRStudioView: React.FC<QRStudioViewProps> = ({
               Saved to Supabase
             </span>
           )}
+          <button
+            type="button"
+            onClick={() => setShowSlugSheet(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-700 bg-[#111827] text-slate-200 hover:border-blue-500/40 transition-colors cursor-pointer"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5 text-[#60A5FA]" />
+            Slug Reference Sheet ({allQrs.length})
+          </button>
           {existingQr && onDuplicateQR && (
             <button
               type="button"
@@ -565,6 +643,20 @@ export const QRStudioView: React.FC<QRStudioViewProps> = ({
                   className="w-full px-3.5 py-2 text-sm bg-[#060911] border border-slate-800 rounded-lg text-white placeholder:text-slate-500 focus:outline-none focus:border-[#3B82F6]"
                 />
               </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                Shop / Batch Note <span className="text-slate-500 font-normal">(Optional)</span>
+              </label>
+              <input
+                type="text"
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+                maxLength={240}
+                placeholder="e.g., Bandra Counter Standee Pack · Box #2 (shown in Slug Reference Sheet)"
+                className="w-full px-3.5 py-2 text-sm bg-[#060911] border border-slate-800 rounded-lg text-white placeholder:text-slate-500 focus:outline-none focus:border-[#3B82F6]"
+              />
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-slate-800/80">
@@ -663,6 +755,84 @@ export const QRStudioView: React.FC<QRStudioViewProps> = ({
                   }`}
                 >
                   Unclaimed (Client Activates)
+                </button>
+              </div>
+            </div>
+
+            <div className="pt-2 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="text-xs font-medium text-slate-200">
+                  Card Plan &amp; Subscription Validity
+                </div>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  Subscription cards default to 6 months validity starting upon activation
+                  {existingQr?.expiresAt
+                    ? ` (current expiry: ${formatExpiryDate(existingQr.expiresAt)})`
+                    : ''}.
+                </p>
+              </div>
+              <div className="inline-flex items-center p-1 bg-[#060911] border border-slate-800 rounded-lg">
+                <button
+                  type="button"
+                  onClick={() => setCardType('NON_SUBSCRIPTION')}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                    cardType === 'NON_SUBSCRIPTION'
+                      ? 'bg-[#2563EB] text-white'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  Non-Subscription Card
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCardType('SUBSCRIPTION')}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                    cardType === 'SUBSCRIPTION'
+                      ? 'bg-[#2563EB] text-white'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  Subscription Card (6 Months)
+                </button>
+              </div>
+            </div>
+
+            <div className="pt-2 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="text-xs font-medium text-slate-200">
+                  QR Export & Render Slug Label
+                </div>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  Choose whether downloaded PNG/SVG QR graphics display{' '}
+                  <span className="font-mono text-[#60A5FA]">{slug}</span> outside the quiet zone.
+                </p>
+              </div>
+              <div className="inline-flex items-center p-1 bg-[#060911] border border-slate-800 rounded-lg">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setCustomization((prev) => ({ ...prev, includePermanentSlug: true }))
+                  }
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+                    customization.includePermanentSlug !== false
+                      ? 'bg-[#2563EB] text-white'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  With Slug
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setCustomization((prev) => ({ ...prev, includePermanentSlug: false }))
+                  }
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+                    customization.includePermanentSlug === false
+                      ? 'bg-[#2563EB] text-white'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  Without Slug
                 </button>
               </div>
             </div>

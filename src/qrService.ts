@@ -1,24 +1,57 @@
 import {
+  AdminProfileSettings,
   AlertEventLog,
   AppSettings,
+  CardBillingType,
   CardTheme,
+  ClientSignInInfo,
   DynamicQR,
   FullQRThemeConfig,
   NotificationSettings,
+  PaymentGatewaySettings,
   PublicClaimPayload,
+  PublicRenewalSettings,
   QRBatch,
   QRCustomization,
   QRMode,
   QRStatus,
   QRTier,
   RedirectData,
+  RenewalNotification,
+  RenewalPlanKey,
+  RenewalPricing,
+  SavedClientRecord,
   ScanLog,
   SmartProfileData,
   TapzoBackupPayload,
   UpiData,
+  WhatsAppApiSettings,
   WhatsAppData,
-} from './types/qr';
-import { dispatchBrowserPushNotification, getTierLabel } from './notifications';
+} from '../types/qr';
+import { dispatchBrowserPushNotification, getTierLabel } from '../utils/notifications';
+import {
+  generatePinSalt,
+  hashFourDigitPin,
+  isValidFourDigitPin,
+  verifyFourDigitPin,
+} from '../utils/pinAuth';
+import {
+  addDaysIso,
+  addMonthsIso,
+  DEFAULT_EXPIRY_ALERT_TEMPLATE,
+  DEFAULT_RENEWAL_PRICING,
+  extendExpiryByPlan,
+  formatExpiryDate,
+  getQrCardDisplayName,
+  getRenewalPlanMeta,
+  getSubscriptionDisplayStatus,
+  isSubscriptionExpired,
+  isSubscriptionExpiringSoon,
+  isValidUtrNumber,
+  normalizeRenewalPricing,
+  normalizeUtrNumber,
+  renderExpiryAlertMessage,
+} from '../utils/subscription';
 import {
   buildUpiUrl,
   buildWhatsAppUrl,
@@ -26,17 +59,33 @@ import {
   isValidEmail,
   isValidPhone,
   isValidUpiId,
+  normalizePhoneNumber,
+  sanitizePhoneDigits,
   validateAnySafeProtocolUrl,
   validateCustomBaseDomain,
   validateUrl,
-} from './validation';
+} from '../utils/validation';
 import { supabase } from './supabaseClient';
 
 const LOCAL_PREF_KEYS = {
   SETTINGS: 'tapzo_settings_v1',
+  ADMIN_SECRETS: 'tapzo_admin_secrets_v1',
   ALERTS: 'tapzo_alerts_v1',
   READ_ALERT_IDS: 'tapzo_read_alert_scan_ids_v1',
 } as const;
+
+const SYSTEM_SETTINGS_SLUG = '__tapzo_settings__';
+const SYSTEM_CLIENTS_SLUG = '__tapzo_clients__';
+const inFlightRenewalSubmissions = new Set<string>();
+
+function isSystemSlug(slug: string | null | undefined): boolean {
+  return String(slug || '').trim().toLowerCase().startsWith('__tapzo_');
+}
+
+interface AdminSecretStore {
+  whatsappApiKey: string;
+  paymentGatewaySecretKey: string;
+}
 
 interface DbBatchRow {
   id: string;
@@ -97,6 +146,13 @@ interface TapzoStyleMeta {
   assigned?: boolean;
   isClaimed?: boolean;
   claimedAt?: string;
+  cardType?: CardBillingType;
+  validityMonths?: number;
+  activatedAt?: string;
+  expiresAt?: string;
+  clientSignIn?: ClientSignInInfo;
+  renewalRequests?: RenewalNotification[];
+  note?: string;
   whatsapp?: WhatsAppData;
   upi?: UpiData;
   redirect?: RedirectData;
@@ -111,6 +167,25 @@ export const DEFAULT_NOTIFICATION_SETTINGS: NotificationSettings = {
   triggerOnHighValue: true,
 };
 
+export const DEFAULT_ADMIN_PROFILE: AdminProfileSettings = {
+  whatsappNumber: '',
+  notificationEmail: '',
+  upiId: '',
+};
+
+export const DEFAULT_WHATSAPP_API: WhatsAppApiSettings = {
+  enabled: false,
+  endpointUrl: '',
+  apiKey: '',
+  senderPhoneId: '',
+};
+
+export const DEFAULT_PAYMENT_GATEWAY: PaymentGatewaySettings = {
+  autoRenewVerificationEnabled: false,
+  webhookUrl: '',
+  secretKey: '',
+};
+
 export function normalizeNotificationSettings(
   raw?: Partial<NotificationSettings>
 ): NotificationSettings {
@@ -122,6 +197,50 @@ export function normalizeNotificationSettings(
     alertEmail: email && isValidEmail(email) ? email : '',
     triggerOnFlagship: raw?.triggerOnFlagship !== false,
     triggerOnHighValue: raw?.triggerOnHighValue !== false,
+  };
+}
+
+export function normalizeAdminProfileSettings(
+  raw?: Partial<AdminProfileSettings>
+): AdminProfileSettings {
+  const rawPhone = (raw?.whatsappNumber || '').trim();
+  const normalizedPhone = rawPhone ? normalizePhoneNumber(rawPhone) : '';
+  const rawEmail = (raw?.notificationEmail || '').trim();
+  const rawUpi = (raw?.upiId || '').trim();
+  return {
+    whatsappNumber: normalizedPhone && isValidPhone(normalizedPhone) ? normalizedPhone : rawPhone,
+    notificationEmail: rawEmail && isValidEmail(rawEmail) ? rawEmail : '',
+    upiId: rawUpi,
+  };
+}
+
+export function normalizeWhatsAppApiSettings(
+  raw?: Partial<WhatsAppApiSettings>,
+  fallbackKey = ''
+): WhatsAppApiSettings {
+  const endpointRaw = (raw?.endpointUrl || '').trim();
+  const endpointCheck = endpointRaw ? validateUrl(endpointRaw, ['https:', 'http:'], false) : null;
+  return {
+    enabled: Boolean(raw?.enabled),
+    endpointUrl: endpointCheck?.valid ? endpointCheck.normalized : endpointRaw,
+    apiKey: typeof raw?.apiKey === 'string' && raw.apiKey.trim() ? raw.apiKey.trim() : fallbackKey,
+    senderPhoneId: (raw?.senderPhoneId || '').trim(),
+  };
+}
+
+export function normalizePaymentGatewaySettings(
+  raw?: Partial<PaymentGatewaySettings>,
+  fallbackKey = ''
+): PaymentGatewaySettings {
+  const webhookRaw = (raw?.webhookUrl || '').trim();
+  const webhookCheck = webhookRaw ? validateUrl(webhookRaw, ['https:', 'http:'], false) : null;
+  return {
+    autoRenewVerificationEnabled: Boolean(raw?.autoRenewVerificationEnabled),
+    webhookUrl: webhookCheck?.valid ? webhookCheck.normalized : webhookRaw,
+    secretKey:
+      typeof raw?.secretKey === 'string' && raw.secretKey.trim()
+        ? raw.secretKey.trim()
+        : fallbackKey,
   };
 }
 
@@ -164,6 +283,7 @@ export const DEFAULT_CUSTOMIZATION: QRCustomization = {
   centerRing: 'white',
   showCaption: false,
   captionText: '',
+  includePermanentSlug: true,
   ...DEFAULT_FULL_THEME,
   fullTheme: { ...DEFAULT_FULL_THEME },
 };
@@ -232,6 +352,7 @@ export function normalizeCustomization(raw?: Partial<QRCustomization>): QRCustom
     centerRing: raw?.centerRing || 'white',
     showCaption: Boolean(raw?.showCaption),
     captionText: raw?.captionText || '',
+    includePermanentSlug: raw?.includePermanentSlug !== false,
     ...fullTheme,
     fullTheme,
   };
@@ -535,11 +656,23 @@ function hydrateQrRow(
         ? Boolean(styleObj.is_claimed)
         : undefined;
 
+  const rawRowStatus = String(row.status || '').trim().toLowerCase();
+  const rawMetaStatus = String(
+    ((meta as Record<string, unknown> | undefined)?.status ?? styleObj?.status ?? '')
+  )
+    .trim()
+    .toLowerCase();
+  const isExplicitUnclaimedStatus =
+    rawRowStatus === 'unclaimed' ||
+    rawRowStatus === 'unassigned' ||
+    rawMetaStatus === 'unclaimed' ||
+    rawMetaStatus === 'unassigned';
+
   const isLegacyDefaultTapzoUrl = /^https?:\/\/(www\.)?tapzo\.in\/?$/i.test(
     rawRedirectTarget.trim()
   );
   const isUnassignedOrUnclaimedByFlag =
-    !assigned || isUnassignedLabel || explicitClaimed === false;
+    isExplicitUnclaimedStatus || !assigned || isUnassignedLabel || explicitClaimed === false;
 
   const cleanRedirectTarget =
     isUnassignedOrUnclaimedByFlag && isLegacyDefaultTapzoUrl ? '' : rawRedirectTarget;
@@ -605,6 +738,42 @@ function hydrateQrRow(
   const status: QRStatus =
     row.status === 'PAUSED' || row.status === 'ARCHIVED' ? row.status : 'ACTIVE';
 
+  const cardType: CardBillingType =
+    meta?.cardType === 'SUBSCRIPTION' ? 'SUBSCRIPTION' : 'NON_SUBSCRIPTION';
+  const validityMonths =
+    cardType === 'SUBSCRIPTION'
+      ? typeof meta?.validityMonths === 'number' && meta.validityMonths > 0
+        ? meta.validityMonths
+        : 6
+      : undefined;
+
+  const clientSignIn: ClientSignInInfo | undefined =
+    meta?.clientSignIn &&
+    typeof meta.clientSignIn === 'object' &&
+    (meta.clientSignIn.whatsapp || meta.clientSignIn.email)
+      ? {
+          clientId: String(meta.clientSignIn.clientId || ''),
+          mode: meta.clientSignIn.mode === 'existing' ? 'existing' : 'new',
+          whatsapp: String(meta.clientSignIn.whatsapp || ''),
+          email: String(meta.clientSignIn.email || ''),
+          ...(meta.clientSignIn.pinHash ? { pinHash: String(meta.clientSignIn.pinHash) } : {}),
+          ...(meta.clientSignIn.pinSalt ? { pinSalt: String(meta.clientSignIn.pinSalt) } : {}),
+          ...(meta.clientSignIn.pinSetAt ? { pinSetAt: String(meta.clientSignIn.pinSetAt) } : {}),
+          signedInAt: String(meta.clientSignIn.signedInAt || row.updated_at || ''),
+          status:
+            meta.clientSignIn.status === 'ACTIVATED' || isClaimed
+              ? 'ACTIVATED'
+              : 'PENDING_ACTIVATION',
+        }
+      : undefined;
+
+  const renewalRequests: RenewalNotification[] = Array.isArray(meta?.renewalRequests)
+    ? meta.renewalRequests.filter(
+        (r): r is RenewalNotification =>
+          Boolean(r && typeof r === 'object' && r.id && r.utrNumber)
+      )
+    : [];
+
   return {
     id: row.id,
     slug: row.slug,
@@ -616,8 +785,15 @@ function hydrateQrRow(
     assigned: isClaimed ? assigned : false,
     isClaimed,
     claimedAt: meta?.claimedAt,
+    cardType,
+    validityMonths,
+    activatedAt: typeof meta?.activatedAt === 'string' ? meta.activatedAt : undefined,
+    expiresAt: typeof meta?.expiresAt === 'string' ? meta.expiresAt : undefined,
+    clientSignIn,
+    renewalRequests,
     batchId: row.batch_id || undefined,
     batchName,
+    note: typeof meta?.note === 'string' ? meta.note : '',
     profile,
     redirect,
     whatsapp,
@@ -632,6 +808,7 @@ function hydrateQrRow(
 
 export function isQrUnclaimedOrUnassigned(qr: DynamicQR | null | undefined): boolean {
   if (!qr || qr.status === 'PAUSED' || qr.status === 'ARCHIVED') return false;
+  if (String(qr.status || '').trim().toLowerCase() === 'unclaimed') return true;
   if (qr.isClaimed === false || qr.assigned === false) return true;
 
   const clientTrimmed = (qr.clientName || '').trim();
@@ -758,29 +935,225 @@ function getClientRegionHint(): string {
   }
 }
 
+function readAdminSecrets(): AdminSecretStore {
+  return readLocalJson<AdminSecretStore>(LOCAL_PREF_KEYS.ADMIN_SECRETS, {
+    whatsappApiKey: '',
+    paymentGatewaySecretKey: '',
+  });
+}
+
+function writeAdminSecrets(secrets: AdminSecretStore): void {
+  writeLocalJson(LOCAL_PREF_KEYS.ADMIN_SECRETS, secrets);
+}
+
+function stripSecretsForLocalSettings(settings: AppSettings): AppSettings {
+  return {
+    ...settings,
+    whatsappApi: settings.whatsappApi
+      ? { ...settings.whatsappApi, apiKey: '' }
+      : { ...DEFAULT_WHATSAPP_API },
+    paymentGateway: settings.paymentGateway
+      ? { ...settings.paymentGateway, secretKey: '' }
+      : { ...DEFAULT_PAYMENT_GATEWAY },
+  };
+}
+
+type LooseAppSettingsInput = {
+  customBaseDomain?: string;
+  organizationName?: string;
+  expiryAlertTemplate?: string;
+  notifications?: Partial<NotificationSettings>;
+  adminProfile?: Partial<AdminProfileSettings>;
+  renewalPricing?: Partial<RenewalPricing>;
+  whatsappApi?: Partial<WhatsAppApiSettings>;
+  paymentGateway?: Partial<PaymentGatewaySettings>;
+};
+
+function normalizeSettingsWithSecrets(raw?: LooseAppSettingsInput | null): AppSettings {
+  const secrets = readAdminSecrets();
+  const domainCheck = validateCustomBaseDomain(raw?.customBaseDomain || '');
+  return {
+    customBaseDomain: domainCheck.valid ? domainCheck.normalized : '',
+    organizationName: (raw?.organizationName || '').trim() || 'TAPZO',
+    notifications: normalizeNotificationSettings(raw?.notifications),
+    adminProfile: normalizeAdminProfileSettings(raw?.adminProfile),
+    renewalPricing: normalizeRenewalPricing(raw?.renewalPricing),
+    expiryAlertTemplate:
+      typeof raw?.expiryAlertTemplate === 'string' && raw.expiryAlertTemplate.trim()
+        ? raw.expiryAlertTemplate.trim()
+        : DEFAULT_EXPIRY_ALERT_TEMPLATE,
+    whatsappApi: normalizeWhatsAppApiSettings(raw?.whatsappApi, secrets.whatsappApiKey),
+    paymentGateway: normalizePaymentGatewaySettings(
+      raw?.paymentGateway,
+      secrets.paymentGatewaySecretKey
+    ),
+  };
+}
+
+function buildPublicSharedSettingsPayload(settings: AppSettings): Record<string, unknown> {
+  return {
+    customBaseDomain: settings.customBaseDomain || '',
+    organizationName: settings.organizationName || 'TAPZO',
+    adminProfile: {
+      whatsappNumber: settings.adminProfile?.whatsappNumber || '',
+      notificationEmail: settings.adminProfile?.notificationEmail || '',
+      upiId: settings.adminProfile?.upiId || '',
+    },
+    renewalPricing: normalizeRenewalPricing(settings.renewalPricing),
+    expiryAlertTemplate: settings.expiryAlertTemplate || DEFAULT_EXPIRY_ALERT_TEMPLATE,
+    whatsappApi: {
+      enabled: Boolean(settings.whatsappApi?.enabled),
+      endpointUrl: settings.whatsappApi?.endpointUrl || '',
+      senderPhoneId: settings.whatsappApi?.senderPhoneId || '',
+    },
+    paymentGateway: {
+      autoRenewVerificationEnabled: Boolean(
+        settings.paymentGateway?.autoRenewVerificationEnabled
+      ),
+      webhookUrl: settings.paymentGateway?.webhookUrl || '',
+    },
+    notifications: normalizeNotificationSettings(settings.notifications),
+  };
+}
+
 export const qrService = {
   getSettings(): AppSettings {
-    const stored = readLocalJson<AppSettings>(LOCAL_PREF_KEYS.SETTINGS, {
-      customBaseDomain: '',
-      organizationName: 'TAPZO',
-      notifications: { ...DEFAULT_NOTIFICATION_SETTINGS },
-    });
-    return {
-      customBaseDomain: stored.customBaseDomain || '',
-      organizationName: stored.organizationName || 'TAPZO',
-      notifications: normalizeNotificationSettings(stored.notifications),
-    };
+    const stored = readLocalJson<Partial<AppSettings>>(LOCAL_PREF_KEYS.SETTINGS, {});
+    return normalizeSettingsWithSecrets(stored);
   },
 
   saveSettings(next: AppSettings): AppSettings {
-    const domainCheck = validateCustomBaseDomain(next.customBaseDomain);
-    const cleaned: AppSettings = {
-      customBaseDomain: domainCheck.valid ? domainCheck.normalized : '',
-      organizationName: next.organizationName.trim() || 'TAPZO',
-      notifications: normalizeNotificationSettings(next.notifications),
-    };
-    writeLocalJson(LOCAL_PREF_KEYS.SETTINGS, cleaned);
+    const cleaned = normalizeSettingsWithSecrets(next);
+    writeAdminSecrets({
+      whatsappApiKey: cleaned.whatsappApi?.apiKey || '',
+      paymentGatewaySecretKey: cleaned.paymentGateway?.secretKey || '',
+    });
+    writeLocalJson(LOCAL_PREF_KEYS.SETTINGS, stripSecretsForLocalSettings(cleaned));
     return cleaned;
+  },
+
+  async loadSharedSettings(): Promise<AppSettings> {
+    const local = this.getSettings();
+    try {
+      const { data, error } = await supabase
+        .from('qr_codes')
+        .select('qr_style_json')
+        .eq('slug', SYSTEM_SETTINGS_SLUG)
+        .maybeSingle();
+
+      if (error || !data) return local;
+      const remoteObj = parseJsonObject((data as { qr_style_json: unknown }).qr_style_json);
+      if (!remoteObj) return local;
+
+      const remoteSettings = remoteObj as LooseAppSettingsInput;
+      const merged = normalizeSettingsWithSecrets({
+        ...local,
+        ...remoteSettings,
+        adminProfile: {
+          ...local.adminProfile,
+          ...remoteSettings.adminProfile,
+        },
+        renewalPricing: {
+          ...local.renewalPricing,
+          ...remoteSettings.renewalPricing,
+        },
+        whatsappApi: {
+          ...local.whatsappApi,
+          ...remoteSettings.whatsappApi,
+          apiKey: local.whatsappApi?.apiKey || '',
+        },
+        paymentGateway: {
+          ...local.paymentGateway,
+          ...remoteSettings.paymentGateway,
+          secretKey: local.paymentGateway?.secretKey || '',
+        },
+        notifications: {
+          ...local.notifications,
+          ...remoteSettings.notifications,
+        },
+      });
+      writeLocalJson(LOCAL_PREF_KEYS.SETTINGS, stripSecretsForLocalSettings(merged));
+      return merged;
+    } catch {
+      return local;
+    }
+  },
+
+  async saveSettingsAsync(next: AppSettings): Promise<AppSettings> {
+    const savedLocal = this.saveSettings(next);
+    const sharedPayload = buildPublicSharedSettingsPayload(savedLocal);
+    const now = new Date().toISOString();
+
+    const { data: existingRow } = await supabase
+      .from('qr_codes')
+      .select('id')
+      .eq('slug', SYSTEM_SETTINGS_SLUG)
+      .maybeSingle();
+
+    if (existingRow && (existingRow as { id?: string }).id) {
+      const { error } = await supabase
+        .from('qr_codes')
+        .update({
+          qr_style_json: sharedPayload,
+          status: 'ARCHIVED',
+          updated_at: now,
+        })
+        .eq('id', (existingRow as { id: string }).id);
+      if (error) {
+        throw new Error(formatSupabaseError(error, 'Failed to sync settings to Supabase'));
+      }
+    } else {
+      const { error } = await supabase.from('qr_codes').insert({
+        slug: SYSTEM_SETTINGS_SLUG,
+        title: 'TAPZO System Settings',
+        client_name: 'System',
+        mode: 'REDIRECT_URL',
+        destination_url: '',
+        fallback_url: '',
+        status: 'ARCHIVED',
+        qr_style_json: sharedPayload,
+        total_scans: 0,
+        created_at: now,
+        updated_at: now,
+      });
+      if (error) {
+        throw new Error(formatSupabaseError(error, 'Failed to save settings in Supabase'));
+      }
+    }
+
+    return savedLocal;
+  },
+
+  async getPublicRenewalSettings(): Promise<PublicRenewalSettings> {
+    const local = this.getSettings();
+    let source = local;
+    try {
+      const { data } = await supabase
+        .from('qr_codes')
+        .select('qr_style_json')
+        .eq('slug', SYSTEM_SETTINGS_SLUG)
+        .maybeSingle();
+      const remoteObj = data
+        ? (parseJsonObject((data as { qr_style_json: unknown }).qr_style_json) as LooseAppSettingsInput | null)
+        : null;
+      if (remoteObj) {
+        source = normalizeSettingsWithSecrets({
+          ...local,
+          ...remoteObj,
+          adminProfile: { ...local.adminProfile, ...remoteObj.adminProfile },
+          renewalPricing: { ...local.renewalPricing, ...remoteObj.renewalPricing },
+        });
+      }
+    } catch {
+      // Fallback to local defaults if remote read fails
+    }
+
+    return {
+      organizationName: source.organizationName || 'TAPZO',
+      adminWhatsapp: source.adminProfile?.whatsappNumber || '',
+      adminUpiId: source.adminProfile?.upiId || '',
+      renewalPricing: normalizeRenewalPricing(source.renewalPricing),
+    };
   },
 
   getResolverBaseUrl(settings?: AppSettings): string {
@@ -840,10 +1213,14 @@ export const qrService = {
       throw new Error(formatSupabaseError(scansRes.error, 'Failed to load scan_logs'));
     }
 
-    const dbQrs = (qrsRes.data || []) as DbQrCodeRow[];
+    const dbQrs = ((qrsRes.data || []) as DbQrCodeRow[]).filter(
+      (row) => !isSystemSlug(row.slug)
+    );
     const dbProfiles = (profilesRes.data || []) as DbSmartProfileRow[];
     const dbBatches = (batchesRes.data || []) as DbBatchRow[];
-    const dbScans = (scansRes.data || []) as DbScanLogRow[];
+    const dbScans = ((scansRes.data || []) as DbScanLogRow[]).filter(
+      (row) => !isSystemSlug(row.slug)
+    );
 
     const profileByQrId = new Map<string, DbSmartProfileRow>(
       dbProfiles.map((p) => [p.qr_id, p])
@@ -883,7 +1260,7 @@ export const qrService = {
       batches,
       scans,
       alerts,
-      settings: this.getSettings(),
+      settings: await this.loadSharedSettings(),
     };
   },
 
@@ -896,17 +1273,18 @@ export const qrService = {
   }> {
     const { data, error } = await supabase
       .from('qr_codes')
-      .select('id, status, total_scans');
+      .select('id, slug, status, total_scans');
 
     if (error) {
       throw new Error(formatSupabaseError(error, 'Failed to aggregate live scan counts'));
     }
 
-    const rows = (data || []) as Array<{
+    const rows = ((data || []) as Array<{
       id: string;
+      slug: string;
       status: QRStatus;
       total_scans: number | null;
-    }>;
+    }>).filter((row) => !isSystemSlug(row.slug));
 
     let activeQrs = 0;
     let pausedQrs = 0;
@@ -978,6 +1356,7 @@ export const qrService = {
 
   async getQRBySlug(slug: string): Promise<DynamicQR | null> {
     const cleanSlug = slug.trim().toLowerCase();
+    if (!cleanSlug || isSystemSlug(cleanSlug)) return null;
     const { data: qrRow, error } = await supabase
       .from('qr_codes')
       .select('*')
@@ -1076,11 +1455,30 @@ export const qrService = {
         };
 
     const normalizedCustom = normalizeCustomization(input.customization);
+    const cleanNote = (input.note || '').trim().slice(0, 240);
+    const cardType: CardBillingType =
+      input.cardType === 'SUBSCRIPTION' ? 'SUBSCRIPTION' : 'NON_SUBSCRIPTION';
+    const validityMonths =
+      cardType === 'SUBSCRIPTION' ? Math.max(1, Number(input.validityMonths || 6)) : undefined;
+    const activatedAt =
+      cardType === 'SUBSCRIPTION' && isClaimed ? input.activatedAt || now : undefined;
+    const expiresAt =
+      cardType === 'SUBSCRIPTION' && isClaimed
+        ? input.expiresAt || addMonthsIso(activatedAt || now, validityMonths || 6)
+        : undefined;
+
     const stylePayload = buildDbStylePayload(normalizedCustom, {
       priorityTier: input.priorityTier || 'STANDARD',
       assigned,
       isClaimed,
       claimedAt: isClaimed ? input.claimedAt || now : undefined,
+      cardType,
+      validityMonths,
+      activatedAt,
+      expiresAt,
+      clientSignIn: input.clientSignIn,
+      renewalRequests: input.renewalRequests,
+      note: cleanNote || undefined,
       whatsapp: effectiveWhatsapp,
       upi: effectiveUpi,
       redirect: effectiveRedirect,
@@ -1125,7 +1523,17 @@ export const qrService = {
       profileRow = (profData as DbSmartProfileRow) || null;
     }
 
-    return hydrateQrRow(createdRow, profileRow, input.batchName);
+    let batchName = input.batchName;
+    if (!batchName && createdRow.batch_id) {
+      const { data: batchData } = await supabase
+        .from('qr_batches')
+        .select('batch_name')
+        .eq('id', createdRow.batch_id)
+        .maybeSingle();
+      batchName = (batchData as { batch_name?: string } | null)?.batch_name;
+    }
+
+    return hydrateQrRow(createdRow, profileRow, batchName);
   },
 
   async updateQR(
@@ -1176,9 +1584,11 @@ export const qrService = {
       Boolean(destinationUrl.trim()) ||
       (nextMode === 'SMART_PROFILE' &&
         Boolean(
-          nextProfile.fullName.trim() ||
+          (nextProfile.fullName.trim() &&
+            !/^unassigned(\s+card)?$/i.test(nextProfile.fullName.trim())) ||
             nextProfile.phone.trim() ||
             nextProfile.email.trim() ||
+            nextProfile.upiId.trim() ||
             nextProfile.website.trim()
         ));
 
@@ -1202,12 +1612,43 @@ export const qrService = {
         ? deserializeQrStyleJson(patch.qr_style_json, currentHydrated.customization)
         : normalizeCustomization(currentHydrated.customization);
 
+    const nextNote =
+      patch.note !== undefined
+        ? patch.note.trim().slice(0, 240)
+        : (currentHydrated.note || '').trim().slice(0, 240);
+
     const now = new Date().toISOString();
+    const nextCardType: CardBillingType =
+      patch.cardType ?? currentHydrated.cardType ?? 'NON_SUBSCRIPTION';
+    const nextValidityMonths =
+      nextCardType === 'SUBSCRIPTION'
+        ? patch.validityMonths ?? currentHydrated.validityMonths ?? 6
+        : undefined;
+    const nextActivatedAt =
+      nextCardType === 'SUBSCRIPTION' && nextIsClaimed
+        ? patch.activatedAt || currentHydrated.activatedAt || now
+        : patch.activatedAt ?? currentHydrated.activatedAt;
+    const nextExpiresAt =
+      nextCardType === 'SUBSCRIPTION'
+        ? patch.expiresAt ??
+          currentHydrated.expiresAt ??
+          (nextIsClaimed ? addMonthsIso(nextActivatedAt || now, nextValidityMonths || 6) : undefined)
+        : undefined;
+    const nextClientSignIn = patch.clientSignIn ?? currentHydrated.clientSignIn;
+    const nextRenewalRequests = patch.renewalRequests ?? currentHydrated.renewalRequests;
+
     const stylePayload = buildDbStylePayload(nextCustomization, {
       priorityTier: nextPriorityTier,
       assigned: effectiveAssigned,
       isClaimed: nextIsClaimed,
       claimedAt: nextIsClaimed ? patch.claimedAt || currentHydrated.claimedAt || now : undefined,
+      cardType: nextCardType,
+      validityMonths: nextValidityMonths,
+      activatedAt: nextActivatedAt,
+      expiresAt: nextExpiresAt,
+      clientSignIn: nextClientSignIn,
+      renewalRequests: nextRenewalRequests,
+      note: nextNote || undefined,
       whatsapp: nextIsClaimed ? nextWhatsapp : { phone: '', message: '' },
       upi: nextIsClaimed ? nextUpi : { upiId: '', payeeName: '', amount: '', note: '' },
       redirect: nextIsClaimed ? nextRedirect : { targetUrl: '', fallbackUrl: '' },
@@ -1236,7 +1677,12 @@ export const qrService = {
     let updatedProfile: DbSmartProfileRow | null =
       (existingProfData as DbSmartProfileRow | null) || null;
 
-    if (nextMode === 'SMART_PROFILE' || patch.profile || existingProfData) {
+    const shouldUpsertProfile =
+      patch.profile !== undefined ||
+      patch.isClaimed === false ||
+      (nextMode === 'SMART_PROFILE' && !existingProfData);
+
+    if (shouldUpsertProfile) {
       const profPayload = buildSmartProfileDbRow(id, nextProfile);
       const { data: profData, error: profErr } = await supabase
         .from('smart_profiles')
@@ -1249,7 +1695,17 @@ export const qrService = {
       updatedProfile = (profData as DbSmartProfileRow) || null;
     }
 
-    return hydrateQrRow(updatedRow as DbQrCodeRow, updatedProfile, currentHydrated.batchName);
+    let batchName = currentHydrated.batchName;
+    if (!batchName && existingRow.batch_id) {
+      const { data: batchData } = await supabase
+        .from('qr_batches')
+        .select('batch_name')
+        .eq('id', existingRow.batch_id)
+        .maybeSingle();
+      batchName = (batchData as { batch_name?: string } | null)?.batch_name;
+    }
+
+    return hydrateQrRow(updatedRow as DbQrCodeRow, updatedProfile, batchName);
   },
 
   async duplicateQR(id: string): Promise<DynamicQR | null> {
@@ -1280,6 +1736,7 @@ export const qrService = {
       status: original.status,
       priorityTier: original.priorityTier,
       assigned: true,
+      note: original.note,
       profile: { ...original.profile },
       redirect: { ...original.redirect },
       whatsapp: { ...original.whatsapp },
@@ -1402,7 +1859,20 @@ export const qrService = {
       profileRow = (profData as DbSmartProfileRow | null) || null;
     }
 
-    const hydrated = hydrateQrRow(existingRow, profileRow);
+    let batchName: string | undefined;
+    if (existingRow.batch_id) {
+      const { data: batchData } = await supabase
+        .from('qr_batches')
+        .select('batch_name')
+        .eq('id', existingRow.batch_id)
+        .maybeSingle();
+      batchName = (batchData as { batch_name?: string } | null)?.batch_name;
+    }
+
+    const hydrated = hydrateQrRow(existingRow, profileRow, batchName);
+    if (hydrated.cardType === 'SUBSCRIPTION' && isSubscriptionExpired(hydrated)) {
+      throw new Error('This subscription card has expired. Please renew to reactivate it.');
+    }
     if (!isQrUnclaimedOrUnassigned(hydrated)) {
       return { qr: hydrated, alreadyClaimed: true };
     }
@@ -1433,23 +1903,23 @@ export const qrService = {
         throw new Error('Full Name is required to activate your Smart Profile.');
       }
 
-      const phone = p.phone.trim().slice(0, 32);
-      const whatsapp = p.whatsapp.trim().slice(0, 32);
+      const phone = p.phone.trim() ? normalizePhoneNumber(p.phone).slice(0, 32) : '';
+      const whatsapp = p.whatsapp.trim() ? normalizePhoneNumber(p.whatsapp).slice(0, 32) : '';
       const email = p.email.trim().slice(0, 160);
       const upiId = p.upiId.trim().slice(0, 120);
       const avatarUrl = p.avatarUrl.trim();
 
-      if (phone && !isValidPhone(phone)) {
+      if (p.phone.trim() && !isValidPhone(phone)) {
         throw new Error('Enter a valid Phone Number (7–15 digits).');
       }
-      if (whatsapp && !isValidPhone(whatsapp)) {
+      if (p.whatsapp.trim() && !isValidPhone(whatsapp)) {
         throw new Error('Enter a valid WhatsApp Number (7–15 digits).');
       }
       if (email && !isValidEmail(email)) {
         throw new Error('Enter a valid Email address.');
       }
       if (upiId && !isValidUpiId(upiId)) {
-        throw new Error('Enter a valid UPI ID (e.g., name@okaxis).');
+        throw new Error('Enter a valid UPI ID containing "@" (e.g., name@okaxis).');
       }
       if (avatarUrl) {
         if (avatarUrl.length > 700_000) {
@@ -1526,7 +1996,7 @@ export const qrService = {
         throw new Error('Please enter your Name.');
       }
 
-      const cleanPhone = payload.whatsappNumber.trim().slice(0, 32);
+      const cleanPhone = normalizePhoneNumber(payload.whatsappNumber).slice(0, 32);
       if (!cleanPhone || !isValidPhone(cleanPhone)) {
         throw new Error('Enter a valid WhatsApp Number with country code (7–15 digits).');
       }
@@ -1551,7 +2021,7 @@ export const qrService = {
 
       const cleanUpiId = payload.upiId.trim().slice(0, 120);
       if (!cleanUpiId || !isValidUpiId(cleanUpiId)) {
-        throw new Error('Enter a valid UPI ID (e.g., business@icici or name@okaxis).');
+        throw new Error('Enter a valid UPI ID containing "@" (e.g., business@icici).');
       }
 
       const upiUrl = buildUpiUrl(cleanUpiId, cleanName);
@@ -1570,42 +2040,99 @@ export const qrService = {
       };
     }
 
+    const nextCardType: CardBillingType = hydrated.cardType || 'NON_SUBSCRIPTION';
+    const nextValidityMonths =
+      nextCardType === 'SUBSCRIPTION' ? hydrated.validityMonths || 6 : undefined;
+    const nextActivatedAt =
+      nextCardType === 'SUBSCRIPTION' ? hydrated.activatedAt || now : hydrated.activatedAt;
+    const nextExpiresAt =
+      nextCardType === 'SUBSCRIPTION'
+        ? hydrated.expiresAt || addMonthsIso(nextActivatedAt || now, nextValidityMonths || 6)
+        : undefined;
+
+    const mergedSignIn: ClientSignInInfo | undefined = meta.clientSignIn
+      ? {
+          ...meta.clientSignIn,
+          status: 'ACTIVATED',
+        }
+      : payload.clientSignIn?.whatsapp
+        ? {
+            clientId: payload.clientSignIn.clientId || generateId('cli'),
+            mode: payload.clientSignIn.mode === 'existing' ? 'existing' : 'new',
+            whatsapp: normalizePhoneNumber(payload.clientSignIn.whatsapp),
+            email: payload.clientSignIn.email.trim(),
+            ...(payload.clientSignIn.pinHash ? { pinHash: payload.clientSignIn.pinHash } : {}),
+            ...(payload.clientSignIn.pinSalt ? { pinSalt: payload.clientSignIn.pinSalt } : {}),
+            signedInAt: now,
+            status: 'ACTIVATED',
+          }
+        : undefined;
+
     const stylePayload = buildDbStylePayload(hydrated.customization, {
       ...meta,
       priorityTier: hydrated.priorityTier || 'STANDARD',
       assigned: true,
       isClaimed: true,
       claimedAt: now,
+      cardType: nextCardType,
+      validityMonths: nextValidityMonths,
+      activatedAt: nextActivatedAt,
+      expiresAt: nextExpiresAt,
+      clientSignIn: mergedSignIn,
+      note: meta.note || hydrated.note || undefined,
       redirect: nextRedirect,
       whatsapp: nextWhatsapp,
       upi: nextUpi,
     });
 
-    const { data: updatedRows, error: updateErr } = await supabase
+    const updatePayload = {
+      title: cleanTitle,
+      client_name: nextClientName,
+      mode: existingRow.mode,
+      destination_url: destinationUrl,
+      status: 'ACTIVE' as QRStatus,
+      qr_style_json: stylePayload,
+      updated_at: now,
+    };
+
+    const baseUpdateQuery = supabase
       .from('qr_codes')
-      .update({
-        title: cleanTitle,
-        client_name: nextClientName,
-        mode: existingRow.mode,
-        destination_url: destinationUrl,
-        status: 'ACTIVE',
-        qr_style_json: stylePayload,
-        updated_at: now,
-      })
-      .eq('id', existingRow.id)
-      .eq('updated_at', existingRow.updated_at)
-      .select('*');
+      .update(updatePayload)
+      .eq('id', existingRow.id);
+
+    const { data: initialUpdatedRows, error: updateErr } = await (
+      existingRow.updated_at
+        ? baseUpdateQuery.eq('updated_at', existingRow.updated_at)
+        : baseUpdateQuery.is('updated_at', null)
+    ).select('*');
 
     if (updateErr) {
       throw new Error(formatSupabaseError(updateErr, 'Failed to activate QR code'));
     }
 
+    let updatedRows = initialUpdatedRows;
     if (!updatedRows || updatedRows.length === 0) {
       const refetched = await this.getQRBySlug(cleanSlug);
-      if (refetched && !isQrUnclaimedOrUnassigned(refetched)) {
+      if (!refetched) {
+        throw new Error(`No dynamic TAPZO card is registered for slug ${cleanSlug}.`);
+      }
+      if (!isQrUnclaimedOrUnassigned(refetched)) {
         return { qr: refetched, alreadyClaimed: true };
       }
-      throw new Error('Activation conflicted with another request. Please refresh and try again.');
+      // Concurrent scan bumped updated_at while the card remained unclaimed; finalize claim now.
+      const { data: retryRows, error: retryErr } = await supabase
+        .from('qr_codes')
+        .update(updatePayload)
+        .eq('id', refetched.id)
+        .select('*');
+      if (retryErr) {
+        throw new Error(formatSupabaseError(retryErr, 'Failed to activate QR code'));
+      }
+      updatedRows = retryRows;
+    }
+
+    if (!updatedRows || updatedRows.length === 0) {
+      throw new Error('Unable to persist QR activation in Supabase. Please try again.');
     }
 
     let savedProfileRow = profileRow;
@@ -1626,6 +2153,69 @@ export const qrService = {
       qr: hydrateQrRow(updatedRows[0] as DbQrCodeRow, savedProfileRow, hydrated.batchName),
       alreadyClaimed: false,
     };
+  },
+
+  async updateQRNote(id: string, note: string): Promise<DynamicQR | null> {
+    const { data: existingData, error: fetchErr } = await supabase
+      .from('qr_codes')
+      .select('*')
+      .eq('id', id)
+      .maybeSingle();
+
+    if (fetchErr) throw new Error(formatSupabaseError(fetchErr, 'Failed to load QR note'));
+    if (!existingData) return null;
+
+    const existingRow = existingData as DbQrCodeRow;
+    const styleObj = parseJsonObject(existingRow.qr_style_json) || {};
+    const existingMeta = (styleObj._tapzo as TapzoStyleMeta | undefined) || {};
+    const customization = deserializeQrStyleJson(existingRow.qr_style_json);
+    const cleanNote = note.trim().slice(0, 240);
+
+    const nextMeta: TapzoStyleMeta = { ...existingMeta };
+    if (cleanNote) {
+      nextMeta.note = cleanNote;
+    } else {
+      delete nextMeta.note;
+    }
+
+    const nextStylePayload = buildDbStylePayload(customization, nextMeta);
+
+    const now = new Date().toISOString();
+    const { data: updatedRow, error: updateErr } = await supabase
+      .from('qr_codes')
+      .update({
+        qr_style_json: nextStylePayload,
+        updated_at: now,
+      })
+      .eq('id', id)
+      .select('*')
+      .single();
+
+    if (updateErr || !updatedRow) {
+      throw new Error(formatSupabaseError(updateErr, 'Failed to save QR note'));
+    }
+
+    let profileRow: DbSmartProfileRow | null = null;
+    if (existingRow.mode === 'SMART_PROFILE') {
+      const { data: profData } = await supabase
+        .from('smart_profiles')
+        .select('*')
+        .eq('qr_id', id)
+        .maybeSingle();
+      profileRow = (profData as DbSmartProfileRow | null) || null;
+    }
+
+    let batchName: string | undefined;
+    if (existingRow.batch_id) {
+      const { data: batchData } = await supabase
+        .from('qr_batches')
+        .select('batch_name')
+        .eq('id', existingRow.batch_id)
+        .maybeSingle();
+      batchName = (batchData as { batch_name?: string } | null)?.batch_name;
+    }
+
+    return hydrateQrRow(updatedRow as DbQrCodeRow, profileRow, batchName);
   },
 
   async toggleStatus(id: string): Promise<DynamicQR | null> {
@@ -1698,9 +2288,14 @@ export const qrService = {
     count: number;
     defaultMode: QRMode;
     customization: QRCustomization;
+    cardType?: CardBillingType;
+    note?: string;
   }): Promise<{ batch: QRBatch; createdQrs: DynamicQR[] }> {
-    const count = Math.max(5, Math.min(100, Math.round(params.count)));
+    const count = Math.max(1, Math.min(100, Math.round(params.count)));
     const safeBatchName = params.batchName.trim() || `Batch — ${new Date().toLocaleDateString()}`;
+    const cleanNote = (params.note || '').trim().slice(0, 240);
+    const cardType: CardBillingType =
+      params.cardType === 'SUBSCRIPTION' ? 'SUBSCRIPTION' : 'NON_SUBSCRIPTION';
 
     const { data: slugRows, error: slugErr } = await supabase.from('qr_codes').select('slug');
     if (slugErr) throw new Error(formatSupabaseError(slugErr, 'Failed to check existing slugs'));
@@ -1730,6 +2325,9 @@ export const qrService = {
       priorityTier: 'STANDARD',
       assigned: false,
       isClaimed: false,
+      cardType,
+      ...(cardType === 'SUBSCRIPTION' ? { validityMonths: 6 } : {}),
+      ...(cleanNote ? { note: cleanNote } : {}),
       redirect: { targetUrl: '', fallbackUrl: '' },
       whatsapp: { phone: '', message: '' },
       upi: { upiId: '', payeeName: '', amount: '', note: '' },
@@ -1821,9 +2419,16 @@ export const qrService = {
     }
 
     const rawRow = Array.isArray(rpcData) ? rpcData[0] : rpcData;
-    const rpcQr = (rawRow && typeof rawRow === 'object' ? rawRow : null) as DbQrCodeRow | null;
+    const rpcRecord =
+      rawRow && typeof rawRow === 'object' ? (rawRow as Record<string, unknown>) : null;
+    const rpcQrId =
+      typeof rpcRecord?.id === 'string'
+        ? rpcRecord.id
+        : typeof rpcRecord?.r_qr_id === 'string'
+          ? rpcRecord.r_qr_id
+          : '';
 
-    if (!rpcQr || !rpcQr.id) {
+    if (!rpcRecord || !rpcQrId) {
       // Fallback lookup if RPC returned empty (e.g. paused or missing slug)
       return await this.getQRBySlug(cleanSlug);
     }
@@ -1831,12 +2436,13 @@ export const qrService = {
     let hydrated = await this.getQRBySlug(cleanSlug);
 
     if (!hydrated) {
+      const rpcMode = ((rpcRecord.mode || rpcRecord.r_mode || 'SMART_PROFILE') as QRMode);
       let profileRow: DbSmartProfileRow | null = null;
-      if (rpcQr.mode === 'SMART_PROFILE') {
+      if (rpcMode === 'SMART_PROFILE') {
         const { data: profData, error: profErr } = await supabase
           .from('smart_profiles')
           .select('*')
-          .eq('qr_id', rpcQr.id)
+          .eq('qr_id', rpcQrId)
           .maybeSingle();
         if (profErr) {
           throw new Error(formatSupabaseError(profErr, 'Failed to load Smart Profile'));
@@ -1844,7 +2450,24 @@ export const qrService = {
         profileRow = (profData as DbSmartProfileRow | null) || null;
       }
 
-      hydrated = hydrateQrRow(rpcQr, profileRow);
+      hydrated = hydrateQrRow(
+        {
+          id: rpcQrId,
+          slug: String(rpcRecord.slug || rpcRecord.r_slug || cleanSlug),
+          title: String(rpcRecord.title || `TAPZO ${cleanSlug}`),
+          client_name: (rpcRecord.client_name as string | null) ?? null,
+          batch_id: (rpcRecord.batch_id as string | null) ?? null,
+          mode: rpcMode,
+          destination_url: (rpcRecord.destination_url ?? rpcRecord.r_destination_url ?? '') as string,
+          fallback_url: (rpcRecord.fallback_url ?? rpcRecord.r_fallback_url ?? '') as string,
+          status: ((rpcRecord.status || rpcRecord.r_status || 'ACTIVE') as QRStatus),
+          qr_style_json: rpcRecord.qr_style_json ?? null,
+          total_scans: Number(rpcRecord.total_scans ?? rpcRecord.r_total_scans ?? 0),
+          created_at: String(rpcRecord.created_at || new Date().toISOString()),
+          updated_at: String(rpcRecord.updated_at || new Date().toISOString()),
+        },
+        profileRow
+      );
     }
 
     if (hydrated.status === 'ACTIVE') {
@@ -2057,38 +2680,61 @@ export const qrService = {
     const header = [
       'Slug',
       'Resolver URL',
-      'Title',
+      'Card Title',
       'Client Name',
+      'Client WhatsApp',
+      'Client Email',
       'Mode',
+      'Card Type',
       'Status',
-      'Assigned',
+      'Subscription Status',
+      'Expiring Soon (7d)',
+      'Expiry Date',
+      'Claimed',
       'Batch',
-      'Scans',
+      'Note',
+      'Scan Count',
       'Created At',
     ];
     const escapeCsv = (val: string | number | boolean) => {
-      const str = String(val ?? '');
-      if (/[",\n]/.test(str)) {
+      let str = String(val ?? '');
+      if (/^[=+\-@\t\r]/.test(str)) {
+        str = `'${str}`;
+      }
+      if (/[",\r\n]/.test(str)) {
         return `"${str.replace(/"/g, '""')}"`;
       }
       return str;
     };
-    const rows = qrs.map((q) =>
-      [
+    const rows = qrs.map((q) => {
+      const subStatus = getSubscriptionDisplayStatus(q);
+      const expiringSoon = isSubscriptionExpiringSoon(q);
+      return [
         q.slug,
         this.getResolverUrl(q.slug, activeSettings),
         q.title,
-        q.clientName,
+        q.clientName || 'Unassigned Card',
+        q.clientSignIn?.whatsapp || q.profile.whatsapp || q.whatsapp.phone || '',
+        q.clientSignIn?.email || q.profile.email || '',
         q.mode,
+        q.cardType === 'SUBSCRIPTION' ? 'Subscription' : 'Non-Subscription',
         q.status,
-        q.assigned ? 'Yes' : 'No',
+        q.cardType === 'SUBSCRIPTION' ? subStatus : 'Lifetime',
+        expiringSoon ? 'Yes' : 'No',
+        q.cardType === 'SUBSCRIPTION'
+          ? q.expiresAt
+            ? formatExpiryDate(q.expiresAt)
+            : '6m on claim'
+          : 'No Expiry',
+        q.isClaimed ? 'Yes' : 'No',
         q.batchName || '',
+        q.note || '',
         q.scanCount,
         q.createdAt,
       ]
         .map(escapeCsv)
-        .join(',')
-    );
+        .join(',');
+    });
     return [header.join(','), ...rows].join('\n');
   },
 
@@ -2184,6 +2830,7 @@ export const qrService = {
       const sanitizedQrs: DynamicQR[] = [];
       for (const item of parsed.qrs) {
         if (!item || typeof item.slug !== 'string' || !item.slug.trim()) continue;
+        if (isSystemSlug(item.slug)) continue;
         const customization = item.qr_style_json
           ? deserializeQrStyleJson(item.qr_style_json, item.customization)
           : normalizeCustomization(item.customization);
@@ -2198,6 +2845,10 @@ export const qrService = {
             item.status === 'PAUSED' || item.status === 'ARCHIVED' ? item.status : 'ACTIVE',
           assigned: item.assigned !== false,
           isClaimed: item.isClaimed !== undefined ? item.isClaimed : item.assigned !== false,
+          cardType: item.cardType === 'SUBSCRIPTION' ? 'SUBSCRIPTION' : 'NON_SUBSCRIPTION',
+          validityMonths: item.validityMonths,
+          activatedAt: item.activatedAt,
+          expiresAt: item.expiresAt,
           profile: {
             ...createEmptyProfile(),
             ...(item.profile || {}),
@@ -2247,7 +2898,7 @@ export const qrService = {
         const { error: delQrs } = await supabase
           .from('qr_codes')
           .delete()
-          .neq('id', '00000000-0000-0000-0000-000000000000');
+          .not('slug', 'like', '__tapzo_%');
         if (delQrs) throw new Error(formatSupabaseError(delQrs, 'Replace failed on qr_codes'));
 
         const { error: delBatches } = await supabase
@@ -2281,6 +2932,7 @@ export const qrService = {
           status: qr.status,
           priorityTier: qr.priorityTier,
           assigned: qr.assigned,
+          note: qr.note,
           profile: qr.profile,
           redirect: qr.redirect,
           whatsapp: qr.whatsapp,
@@ -2313,6 +2965,1265 @@ export const qrService = {
         error: formatSupabaseError(err, 'Backup restore failed'),
       };
     }
+  },
+
+  async signInPublicClient(
+    slug: string,
+    mode: 'new' | 'existing',
+    input: { whatsapp: string; email: string; pin: string }
+  ): Promise<{
+    qr: DynamicQR;
+    matchedExisting: boolean;
+    clientRecord: SavedClientRecord;
+  }> {
+    const cleanSlug = slug.trim().toLowerCase();
+    if (!cleanSlug || isSystemSlug(cleanSlug)) {
+      throw new Error('Invalid QR card code.');
+    }
+
+    const rawWhatsapp = input.whatsapp.trim();
+    const normalizedWhatsapp = rawWhatsapp ? normalizePhoneNumber(rawWhatsapp) : '';
+    const digits = sanitizePhoneDigits(normalizedWhatsapp);
+    const cleanEmail = input.email.trim().toLowerCase();
+    const cleanPin = (input.pin || '').trim();
+
+    if (!isValidFourDigitPin(cleanPin)) {
+      throw new Error('Please enter a valid 4-digit PIN (numbers 0000–9999).');
+    }
+
+    if (mode === 'new') {
+      if (!rawWhatsapp || !isValidPhone(normalizedWhatsapp)) {
+        throw new Error('WhatsApp Number is required (7–15 digits with country code).');
+      }
+      if (!cleanEmail || !isValidEmail(cleanEmail)) {
+        throw new Error('Please enter a valid Email address.');
+      }
+    } else {
+      if (!rawWhatsapp && !cleanEmail) {
+        throw new Error('Enter your registered WhatsApp Number or Email to continue.');
+      }
+      if (rawWhatsapp && !isValidPhone(normalizedWhatsapp)) {
+        throw new Error('Enter a valid WhatsApp Number (7–15 digits).');
+      }
+      if (cleanEmail && !isValidEmail(cleanEmail)) {
+        throw new Error('Enter a valid Email address.');
+      }
+    }
+
+    const { data: existingData, error: fetchErr } = await supabase
+      .from('qr_codes')
+      .select('*')
+      .eq('slug', cleanSlug)
+      .maybeSingle();
+
+    if (fetchErr) {
+      throw new Error(formatSupabaseError(fetchErr, 'Unable to verify QR card'));
+    }
+    if (!existingData) {
+      throw new Error('This QR card could not be found.');
+    }
+
+    const existingRow = existingData as DbQrCodeRow;
+    const styleObj = parseJsonObject(existingRow.qr_style_json) || {};
+    const existingMeta = (styleObj._tapzo as TapzoStyleMeta | undefined) || {};
+    const customization = deserializeQrStyleJson(existingRow.qr_style_json);
+
+    // Load canonical client registry from system row
+    const { data: clientsRow } = await supabase
+      .from('qr_codes')
+      .select('id, qr_style_json')
+      .eq('slug', SYSTEM_CLIENTS_SLUG)
+      .maybeSingle();
+
+    const clientsStyle = clientsRow
+      ? parseJsonObject((clientsRow as { qr_style_json: unknown }).qr_style_json)
+      : null;
+    const registryList: SavedClientRecord[] = Array.isArray(clientsStyle?.clients)
+      ? (clientsStyle.clients as SavedClientRecord[]).filter(
+          (c) => Boolean(c && typeof c === 'object' && c.clientId)
+        )
+      : [];
+
+    const phonesMatch = (aDigits: string, bDigits: string): boolean =>
+      Boolean(
+        aDigits &&
+          bDigits &&
+          (aDigits === bDigits || aDigits.endsWith(bDigits) || bDigits.endsWith(aDigits))
+      );
+
+    const matchClientRecord = (list: SavedClientRecord[]): SavedClientRecord | undefined =>
+      list.find((c) => {
+        const cDigits = sanitizePhoneDigits(c.whatsapp || '');
+        const cEmail = (c.email || '').trim().toLowerCase();
+        const phoneMatched = phonesMatch(digits, cDigits);
+        const emailMatched = Boolean(cleanEmail && cEmail && cEmail === cleanEmail);
+        return phoneMatched || emailMatched;
+      });
+
+    let matchedRecord = matchClientRecord(registryList);
+
+    // Fallback search across existing QR cards & smart_profiles if not yet in registry
+    if (!matchedRecord) {
+      const [{ data: qrScanRows }, { data: profScanRows }] = await Promise.all([
+        supabase.from('qr_codes').select('slug, client_name, qr_style_json, created_at'),
+        supabase.from('smart_profiles').select('full_name, whatsapp_number, phone, email, created_at'),
+      ]);
+
+      for (const qRow of (qrScanRows || []) as Array<{
+        slug: string;
+        client_name: string | null;
+        qr_style_json: unknown;
+        created_at: string;
+      }>) {
+        if (isSystemSlug(qRow.slug)) continue;
+        const sObj = parseJsonObject(qRow.qr_style_json);
+        const sMeta = (sObj?._tapzo as TapzoStyleMeta | undefined) || {};
+        const si = sMeta.clientSignIn;
+        if (!si) continue;
+        const siDigits = sanitizePhoneDigits(si.whatsapp || '');
+        const siEmail = (si.email || '').trim().toLowerCase();
+        const phoneMatched = phonesMatch(digits, siDigits);
+        const emailMatched = Boolean(cleanEmail && siEmail && siEmail === cleanEmail);
+        if (phoneMatched || emailMatched) {
+          matchedRecord = {
+            clientId: si.clientId || generateId('cli'),
+            whatsapp: si.whatsapp || normalizedWhatsapp,
+            email: si.email || cleanEmail,
+            pinHash: si.pinHash,
+            pinSalt: si.pinSalt,
+            name:
+              qRow.client_name && !/^unassigned(\s+card)?$/i.test(qRow.client_name)
+                ? qRow.client_name
+                : undefined,
+            createdAt: si.signedInAt || qRow.created_at || new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          };
+          break;
+        }
+      }
+
+      if (!matchedRecord) {
+        for (const pRow of (profScanRows || []) as Array<{
+          full_name: string | null;
+          whatsapp_number: string | null;
+          phone: string | null;
+          email: string | null;
+          created_at: string;
+        }>) {
+          const pDigits = sanitizePhoneDigits(pRow.whatsapp_number || pRow.phone || '');
+          const pEmail = (pRow.email || '').trim().toLowerCase();
+          const phoneMatched = phonesMatch(digits, pDigits);
+          const emailMatched = Boolean(cleanEmail && pEmail && pEmail === cleanEmail);
+          if (phoneMatched || emailMatched) {
+            matchedRecord = {
+              clientId: generateId('cli'),
+              whatsapp: normalizePhoneNumber(pRow.whatsapp_number || pRow.phone || '') || normalizedWhatsapp,
+              email: pEmail || cleanEmail,
+              name: pRow.full_name || undefined,
+              createdAt: pRow.created_at || new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+            };
+            break;
+          }
+        }
+      }
+    }
+
+    if (mode === 'existing') {
+      if (!matchedRecord) {
+        throw new Error(
+          'No existing client record matched that WhatsApp number or email. Check your details or select New Client.'
+        );
+      }
+      if (!matchedRecord.pinHash || !matchedRecord.pinSalt) {
+        throw new Error(
+          'This client account does not have a 4-digit PIN set yet. Tap "Forgot PIN?" to request an admin PIN setup.'
+        );
+      }
+      const pinMatches = await verifyFourDigitPin(
+        cleanPin,
+        matchedRecord.pinHash,
+        matchedRecord.pinSalt
+      );
+      if (!pinMatches) {
+        throw new Error(
+          'Incorrect 4-digit PIN for this existing client account. Please try again or use "Forgot PIN?".'
+        );
+      }
+    } else if (matchedRecord && matchedRecord.pinHash && matchedRecord.pinSalt) {
+      // If client already has a PIN-protected account, require matching PIN or instruct Existing Client
+      const pinMatches = await verifyFourDigitPin(
+        cleanPin,
+        matchedRecord.pinHash,
+        matchedRecord.pinSalt
+      );
+      if (!pinMatches) {
+        throw new Error(
+          'A TAPZO account already exists for this WhatsApp number or email. Switch to "Existing Client" and enter your saved 4-digit PIN.'
+        );
+      }
+    }
+
+    const now = new Date().toISOString();
+    let finalClientRecord: SavedClientRecord;
+    let nextRegistry: SavedClientRecord[];
+
+    if (matchedRecord) {
+      let nextPinHash = matchedRecord.pinHash;
+      let nextPinSalt = matchedRecord.pinSalt;
+      let nextPinUpdatedAt = matchedRecord.pinUpdatedAt;
+      if (!nextPinHash || !nextPinSalt) {
+        nextPinSalt = generatePinSalt();
+        nextPinHash = await hashFourDigitPin(cleanPin, nextPinSalt);
+        nextPinUpdatedAt = now;
+      }
+      finalClientRecord = {
+        ...matchedRecord,
+        whatsapp: normalizedWhatsapp || matchedRecord.whatsapp,
+        email: cleanEmail || matchedRecord.email,
+        pinHash: nextPinHash,
+        pinSalt: nextPinSalt,
+        pinUpdatedAt: nextPinUpdatedAt,
+        updatedAt: now,
+      };
+      const existsInRegistry = registryList.some((c) => c.clientId === finalClientRecord.clientId);
+      nextRegistry = existsInRegistry
+        ? registryList.map((c) => (c.clientId === finalClientRecord.clientId ? finalClientRecord : c))
+        : [finalClientRecord, ...registryList];
+    } else {
+      const salt = generatePinSalt();
+      const pinHash = await hashFourDigitPin(cleanPin, salt);
+      finalClientRecord = {
+        clientId: generateId('cli'),
+        whatsapp: normalizedWhatsapp,
+        email: cleanEmail,
+        pinHash,
+        pinSalt: salt,
+        pinUpdatedAt: now,
+        createdAt: now,
+        updatedAt: now,
+      };
+      nextRegistry = [finalClientRecord, ...registryList];
+    }
+
+    // Persist canonical client registry in Supabase
+    if (clientsRow && (clientsRow as { id?: string }).id) {
+      await supabase
+        .from('qr_codes')
+        .update({
+          qr_style_json: { clients: nextRegistry },
+          status: 'ARCHIVED',
+          updated_at: now,
+        })
+        .eq('id', (clientsRow as { id: string }).id);
+    } else {
+      await supabase.from('qr_codes').insert({
+        slug: SYSTEM_CLIENTS_SLUG,
+        title: 'TAPZO Client Registry',
+        client_name: 'System',
+        mode: 'REDIRECT_URL',
+        destination_url: '',
+        fallback_url: '',
+        status: 'ARCHIVED',
+        qr_style_json: { clients: nextRegistry },
+        total_scans: 0,
+        created_at: now,
+        updated_at: now,
+      });
+    }
+
+    // Link client sign-in to the QR while strictly preserving Unclaimed state
+    const nextClientSignIn: ClientSignInInfo = {
+      clientId: finalClientRecord.clientId,
+      mode,
+      whatsapp: finalClientRecord.whatsapp,
+      email: finalClientRecord.email,
+      pinHash: finalClientRecord.pinHash,
+      pinSalt: finalClientRecord.pinSalt,
+      pinSetAt: finalClientRecord.pinUpdatedAt || now,
+      signedInAt: now,
+      status: 'PENDING_ACTIVATION',
+    };
+
+    const nextStylePayload = buildDbStylePayload(customization, {
+      ...existingMeta,
+      assigned: false,
+      isClaimed: false,
+      clientSignIn: nextClientSignIn,
+    });
+
+    const { data: updatedRow, error: updateErr } = await supabase
+      .from('qr_codes')
+      .update({
+        qr_style_json: nextStylePayload,
+        updated_at: now,
+      })
+      .eq('id', existingRow.id)
+      .select('*')
+      .single();
+
+    if (updateErr || !updatedRow) {
+      throw new Error(formatSupabaseError(updateErr, 'Failed to save client sign-in details'));
+    }
+
+    const hydrated = hydrateQrRow(updatedRow as DbQrCodeRow, null);
+    return {
+      qr: hydrated,
+      matchedExisting: Boolean(matchedRecord),
+      clientRecord: finalClientRecord,
+    };
+  },
+
+  async resetClientPinByAdmin(qrId: string, newPin: string): Promise<DynamicQR | null> {
+    const cleanPin = newPin.trim();
+    if (!isValidFourDigitPin(cleanPin)) {
+      throw new Error('4-digit PIN must be exactly 4 numeric digits.');
+    }
+
+    const { data: existingData, error: fetchErr } = await supabase
+      .from('qr_codes')
+      .select('*')
+      .eq('id', qrId)
+      .maybeSingle();
+
+    if (fetchErr) throw new Error(formatSupabaseError(fetchErr, 'Failed to load QR for PIN update'));
+    if (!existingData) return null;
+
+    const existingRow = existingData as DbQrCodeRow;
+    const { data: profData } = await supabase
+      .from('smart_profiles')
+      .select('*')
+      .eq('qr_id', qrId)
+      .maybeSingle();
+
+    const current = hydrateQrRow(existingRow, (profData as DbSmartProfileRow | null) || null);
+    const fallbackPhone =
+      current.clientSignIn?.whatsapp ||
+      current.profile.whatsapp ||
+      current.profile.phone ||
+      current.whatsapp.phone ||
+      '';
+    const fallbackEmail = (current.clientSignIn?.email || current.profile.email || '').trim().toLowerCase();
+
+    const now = new Date().toISOString();
+    const pinSalt = generatePinSalt();
+    const pinHash = await hashFourDigitPin(cleanPin, pinSalt);
+    const targetClientId = current.clientSignIn?.clientId || generateId('cli');
+
+    // Update canonical client registry in Supabase
+    const { data: clientsRow } = await supabase
+      .from('qr_codes')
+      .select('id, qr_style_json')
+      .eq('slug', SYSTEM_CLIENTS_SLUG)
+      .maybeSingle();
+
+    const clientsStyle = clientsRow
+      ? parseJsonObject((clientsRow as { qr_style_json: unknown }).qr_style_json)
+      : null;
+    const registryList: SavedClientRecord[] = Array.isArray(clientsStyle?.clients)
+      ? (clientsStyle.clients as SavedClientRecord[]).filter(
+          (c) => Boolean(c && typeof c === 'object' && c.clientId)
+        )
+      : [];
+
+    const targetDigits = sanitizePhoneDigits(fallbackPhone);
+    const matchIndex = registryList.findIndex((c) => {
+      if (targetClientId && c.clientId === targetClientId) return true;
+      const cDigits = sanitizePhoneDigits(c.whatsapp || '');
+      const cEmail = (c.email || '').trim().toLowerCase();
+      return (
+        (targetDigits && cDigits && (cDigits === targetDigits || cDigits.endsWith(targetDigits) || targetDigits.endsWith(cDigits))) ||
+        (fallbackEmail && cEmail && cEmail === fallbackEmail)
+      );
+    });
+
+    const canonicalClientId =
+      matchIndex >= 0 ? registryList[matchIndex].clientId : targetClientId;
+
+    const updatedClientRecord: SavedClientRecord = {
+      ...(matchIndex >= 0
+        ? registryList[matchIndex]
+        : {
+            clientId: canonicalClientId,
+            whatsapp: fallbackPhone,
+            email: fallbackEmail,
+            name: current.clientName && !/^unassigned/i.test(current.clientName) ? current.clientName : undefined,
+            createdAt: now,
+          }),
+      whatsapp: fallbackPhone || (matchIndex >= 0 ? registryList[matchIndex].whatsapp : ''),
+      email: fallbackEmail || (matchIndex >= 0 ? registryList[matchIndex].email : ''),
+      pinHash,
+      pinSalt,
+      pinUpdatedAt: now,
+      updatedAt: now,
+    };
+
+    const nextRegistry =
+      matchIndex >= 0
+        ? registryList.map((c, idx) => (idx === matchIndex ? updatedClientRecord : c))
+        : [updatedClientRecord, ...registryList];
+
+    if (clientsRow && (clientsRow as { id?: string }).id) {
+      await supabase
+        .from('qr_codes')
+        .update({
+          qr_style_json: { clients: nextRegistry },
+          status: 'ARCHIVED',
+          updated_at: now,
+        })
+        .eq('id', (clientsRow as { id: string }).id);
+    } else {
+      await supabase.from('qr_codes').insert({
+        slug: SYSTEM_CLIENTS_SLUG,
+        title: 'TAPZO Client Registry',
+        client_name: 'System',
+        mode: 'REDIRECT_URL',
+        destination_url: '',
+        fallback_url: '',
+        status: 'ARCHIVED',
+        qr_style_json: { clients: nextRegistry },
+        total_scans: 0,
+        created_at: now,
+        updated_at: now,
+      });
+    }
+
+    // Sync new PIN hash/salt onto this QR and any sibling QRs owned by the same clientId
+    const { data: allQrRows } = await supabase.from('qr_codes').select('*');
+    for (const rowItem of (allQrRows || []) as DbQrCodeRow[]) {
+      if (isSystemSlug(rowItem.slug)) continue;
+      const rStyle = parseJsonObject(rowItem.qr_style_json) || {};
+      const rMeta = (rStyle._tapzo as TapzoStyleMeta | undefined) || {};
+      const rClientId = rMeta.clientSignIn?.clientId;
+      const isTarget = rowItem.id === qrId;
+      const isSameClient = Boolean(canonicalClientId && rClientId === canonicalClientId);
+      if (!isTarget && !isSameClient) continue;
+
+      const rCustom = deserializeQrStyleJson(rowItem.qr_style_json);
+      const nextSignIn: ClientSignInInfo = {
+        clientId: canonicalClientId,
+        mode: rMeta.clientSignIn?.mode || 'new',
+        whatsapp: rMeta.clientSignIn?.whatsapp || updatedClientRecord.whatsapp,
+        email: rMeta.clientSignIn?.email || updatedClientRecord.email,
+        pinHash,
+        pinSalt,
+        pinSetAt: now,
+        signedInAt: rMeta.clientSignIn?.signedInAt || now,
+        status:
+          rMeta.clientSignIn?.status || (rMeta.isClaimed ? 'ACTIVATED' : 'PENDING_ACTIVATION'),
+      };
+
+      const payload = buildDbStylePayload(rCustom, {
+        ...rMeta,
+        clientSignIn: nextSignIn,
+      });
+
+      await supabase
+        .from('qr_codes')
+        .update({
+          qr_style_json: payload,
+          updated_at: now,
+        })
+        .eq('id', rowItem.id);
+    }
+
+    return this.getQRBySlug(existingRow.slug);
+  },
+
+  async verifyOwnerPinForCard(
+    slug: string,
+    auth: { pin: string; contact?: string }
+  ): Promise<{ qr: DynamicQR; client?: SavedClientRecord }> {
+    const cleanSlug = slug.trim().toLowerCase();
+    const cleanPin = (auth.pin || '').trim();
+    if (!cleanSlug || !isValidFourDigitPin(cleanPin)) {
+      throw new Error('Please enter your valid 4-digit PIN.');
+    }
+
+    const qr = await this.getQRBySlug(cleanSlug);
+    if (!qr) {
+      throw new Error('QR card could not be found.');
+    }
+
+    const { data: clientsRow } = await supabase
+      .from('qr_codes')
+      .select('qr_style_json')
+      .eq('slug', SYSTEM_CLIENTS_SLUG)
+      .maybeSingle();
+
+    const clientsStyle = clientsRow
+      ? parseJsonObject((clientsRow as { qr_style_json: unknown }).qr_style_json)
+      : null;
+    const registryList: SavedClientRecord[] = Array.isArray(clientsStyle?.clients)
+      ? (clientsStyle.clients as SavedClientRecord[]).filter(
+          (c) => Boolean(c && typeof c === 'object' && c.clientId)
+        )
+      : [];
+
+    const qrClientId = qr.clientSignIn?.clientId;
+    const qrDigits = sanitizePhoneDigits(
+      qr.clientSignIn?.whatsapp || qr.profile.whatsapp || qr.whatsapp.phone || ''
+    );
+    const qrEmail = (qr.clientSignIn?.email || qr.profile.email || '').trim().toLowerCase();
+
+    const matchedClient = registryList.find((c) => {
+      if (qrClientId && c.clientId === qrClientId) return true;
+      const cDigits = sanitizePhoneDigits(c.whatsapp || '');
+      const cEmail = (c.email || '').trim().toLowerCase();
+      return (
+        Boolean(qrDigits && cDigits && (cDigits === qrDigits || cDigits.endsWith(qrDigits) || qrDigits.endsWith(cDigits))) ||
+        Boolean(qrEmail && cEmail && cEmail === qrEmail)
+      );
+    });
+
+    if (auth.contact && auth.contact.trim()) {
+      const contactRaw = auth.contact.trim();
+      const contactLower = contactRaw.toLowerCase();
+      const contactDigits = sanitizePhoneDigits(normalizePhoneNumber(contactRaw));
+      const allowedDigits = [
+        qrDigits,
+        sanitizePhoneDigits(matchedClient?.whatsapp || ''),
+      ].filter(Boolean);
+      const allowedEmails = [qrEmail, (matchedClient?.email || '').trim().toLowerCase()].filter(
+        Boolean
+      );
+
+      const matchesContact =
+        (contactDigits &&
+          allowedDigits.some(
+            (d) => d === contactDigits || d.endsWith(contactDigits) || contactDigits.endsWith(d)
+          )) ||
+        (contactLower.includes('@') && allowedEmails.includes(contactLower));
+
+      if (!matchesContact) {
+        throw new Error('WhatsApp Number or Email does not match the registered owner of this card.');
+      }
+    }
+
+    const pinHash = matchedClient?.pinHash || qr.clientSignIn?.pinHash;
+    const pinSalt = matchedClient?.pinSalt || qr.clientSignIn?.pinSalt;
+
+    if (!pinHash || !pinSalt) {
+      throw new Error(
+        'No 4-digit PIN is configured on this card yet. Tap "Forgot PIN?" or ask the TAPZO admin to set one.'
+      );
+    }
+
+    const ok = await verifyFourDigitPin(cleanPin, pinHash, pinSalt);
+    if (!ok) {
+      throw new Error('Incorrect 4-digit PIN. Please try again or use "Forgot PIN?".');
+    }
+
+    return { qr, client: matchedClient };
+  },
+
+  async updatePublicOwnedQR(
+    slug: string,
+    auth: { pin: string; contact?: string },
+    payload: PublicClaimPayload
+  ): Promise<DynamicQR> {
+    const verified = await this.verifyOwnerPinForCard(slug, auth);
+    const hydrated = verified.qr;
+
+    if (hydrated.cardType === 'SUBSCRIPTION' && isSubscriptionExpired(hydrated)) {
+      throw new Error('This subscription card is expired. Please renew it before editing.');
+    }
+    if (hydrated.status !== 'ACTIVE') {
+      throw new Error('Paused or archived cards cannot be edited until reactivated.');
+    }
+    if (payload.mode !== hydrated.mode) {
+      throw new Error('Card type does not match this QR configuration.');
+    }
+
+    let cleanTitle = '';
+    let nextClientName = '';
+    let destinationUrl = '';
+    let nextRedirect: RedirectData = { ...hydrated.redirect };
+    let nextWhatsapp: WhatsAppData = { ...hydrated.whatsapp };
+    let nextUpi: UpiData = { ...hydrated.upi };
+    let nextProfile: SmartProfileData | null = null;
+
+    if (payload.mode === 'SMART_PROFILE') {
+      const p = payload.profile;
+      const fullName = p.fullName.trim().slice(0, 120);
+      if (!fullName || /^unassigned(\s+card)?$/i.test(fullName)) {
+        throw new Error('Full Name is required.');
+      }
+
+      const phone = p.phone.trim() ? normalizePhoneNumber(p.phone).slice(0, 32) : '';
+      const whatsapp = p.whatsapp.trim() ? normalizePhoneNumber(p.whatsapp).slice(0, 32) : '';
+      const email = p.email.trim().slice(0, 160);
+      const upiId = p.upiId.trim().slice(0, 120);
+      const avatarUrl = p.avatarUrl.trim();
+
+      if (p.phone.trim() && !isValidPhone(phone)) {
+        throw new Error('Enter a valid Phone Number (7–15 digits).');
+      }
+      if (p.whatsapp.trim() && !isValidPhone(whatsapp)) {
+        throw new Error('Enter a valid WhatsApp Number (7–15 digits).');
+      }
+      if (email && !isValidEmail(email)) {
+        throw new Error('Enter a valid Email address.');
+      }
+      if (upiId && !isValidUpiId(upiId)) {
+        throw new Error('Enter a valid UPI ID containing "@" (e.g., name@okaxis).');
+      }
+      if (avatarUrl) {
+        if (avatarUrl.length > 700_000) {
+          throw new Error('Profile photo data is too large. Please use a smaller image or URL.');
+        }
+        if (!isSafeImageSrc(avatarUrl)) {
+          throw new Error('Profile Photo must be a valid https:// URL or uploaded PNG/JPEG/WebP.');
+        }
+      }
+
+      const validateOptionalWeb = (raw: string, label: string): string => {
+        const trimmed = raw.trim();
+        if (!trimmed) return '';
+        const check = validateUrl(trimmed, ['https:', 'http:'], true);
+        if (!check.valid || !check.normalized) {
+          throw new Error(`${label}: ${check.error || 'Enter a valid http:// or https:// URL.'}`);
+        }
+        return check.normalized;
+      };
+
+      const website = validateOptionalWeb(p.website, 'Website URL');
+      const instagram = validateOptionalWeb(p.instagram, 'Instagram URL');
+      const linkedin = validateOptionalWeb(p.linkedin, 'LinkedIn URL');
+      const youtube = validateOptionalWeb(p.youtube, 'YouTube URL');
+      const googleMaps = validateOptionalWeb(p.googleMaps, 'Google Maps Location URL');
+
+      const designation = p.designation.trim().slice(0, 120);
+      const company = p.company.trim().slice(0, 120);
+      const bio = p.bio.trim().slice(0, 500);
+
+      nextProfile = {
+        fullName,
+        designation,
+        company,
+        bio,
+        avatarUrl,
+        phone,
+        whatsapp,
+        email,
+        website,
+        upiId,
+        instagram,
+        linkedin,
+        youtube,
+        googleMaps,
+        cardTheme: hydrated.profile.cardTheme || 'obsidian',
+        saveContactVcfEnabled: hydrated.profile.saveContactVcfEnabled !== false,
+      };
+
+      cleanTitle = company ? `${fullName} — ${company}` : `${fullName} — Smart Card`;
+      nextClientName = fullName;
+      destinationUrl = website || '';
+    } else if (payload.mode === 'REDIRECT_URL') {
+      const nameOrTitle = payload.title.trim().slice(0, 120);
+      if (!nameOrTitle || /^unassigned(\s+card)?$/i.test(nameOrTitle)) {
+        throw new Error('Please enter a Name / Title.');
+      }
+
+      const urlCheck = validateUrl(payload.websiteUrl, ['https:', 'http:'], true);
+      if (!payload.websiteUrl.trim() || !urlCheck.valid || !urlCheck.normalized) {
+        throw new Error(urlCheck.error || 'Enter a valid Website URL (https://...).');
+      }
+
+      cleanTitle = nameOrTitle;
+      nextClientName = nameOrTitle;
+      destinationUrl = urlCheck.normalized;
+      nextRedirect = {
+        targetUrl: urlCheck.normalized,
+        fallbackUrl: hydrated.redirect.fallbackUrl || '',
+      };
+    } else if (payload.mode === 'WHATSAPP') {
+      const cleanName = payload.name.trim().slice(0, 120);
+      if (!cleanName || /^unassigned(\s+card)?$/i.test(cleanName)) {
+        throw new Error('Please enter your Name.');
+      }
+
+      const cleanPhone = normalizePhoneNumber(payload.whatsappNumber).slice(0, 32);
+      if (!cleanPhone || !isValidPhone(cleanPhone)) {
+        throw new Error('Enter a valid WhatsApp Number with country code (7–15 digits).');
+      }
+
+      const waUrl = buildWhatsAppUrl(cleanPhone, hydrated.whatsapp.message || '');
+      if (!waUrl) {
+        throw new Error('Unable to build WhatsApp link from this number.');
+      }
+
+      cleanTitle = cleanName;
+      nextClientName = cleanName;
+      destinationUrl = waUrl;
+      nextWhatsapp = {
+        phone: cleanPhone,
+        message: hydrated.whatsapp.message || '',
+      };
+    } else {
+      const cleanName = payload.name.trim().slice(0, 120);
+      if (!cleanName || /^unassigned(\s+card)?$/i.test(cleanName)) {
+        throw new Error('Please enter your Name.');
+      }
+
+      const cleanUpiId = payload.upiId.trim().slice(0, 120);
+      if (!cleanUpiId || !isValidUpiId(cleanUpiId)) {
+        throw new Error('Enter a valid UPI ID containing "@" (e.g., business@icici).');
+      }
+
+      const upiUrl = buildUpiUrl(
+        cleanUpiId,
+        cleanName,
+        hydrated.upi.amount,
+        hydrated.upi.note
+      );
+      if (!upiUrl) {
+        throw new Error('Unable to build UPI payment link from this UPI ID.');
+      }
+
+      cleanTitle = cleanName;
+      nextClientName = cleanName;
+      destinationUrl = upiUrl;
+      nextUpi = {
+        upiId: cleanUpiId,
+        payeeName: cleanName,
+        amount: hydrated.upi.amount || '',
+        note: hydrated.upi.note || '',
+      };
+    }
+
+    const { data: existingRowData } = await supabase
+      .from('qr_codes')
+      .select('qr_style_json')
+      .eq('id', hydrated.id)
+      .maybeSingle();
+
+    const styleObj = existingRowData
+      ? parseJsonObject((existingRowData as { qr_style_json: unknown }).qr_style_json) || {}
+      : {};
+    const existingMeta = (styleObj._tapzo as TapzoStyleMeta | undefined) || {};
+    const now = new Date().toISOString();
+
+    const stylePayload = buildDbStylePayload(hydrated.customization, {
+      ...existingMeta,
+      assigned: true,
+      isClaimed: true,
+      redirect: nextRedirect,
+      whatsapp: nextWhatsapp,
+      upi: nextUpi,
+    });
+
+    const { error: updateErr } = await supabase
+      .from('qr_codes')
+      .update({
+        title: cleanTitle,
+        client_name: nextClientName,
+        destination_url: destinationUrl,
+        qr_style_json: stylePayload,
+        updated_at: now,
+      })
+      .eq('id', hydrated.id);
+
+    if (updateErr) {
+      throw new Error(formatSupabaseError(updateErr, 'Failed to save updated card details'));
+    }
+
+    if (hydrated.mode === 'SMART_PROFILE' && nextProfile) {
+      const profPayload = buildSmartProfileDbRow(hydrated.id, nextProfile);
+      const { error: profErr } = await supabase
+        .from('smart_profiles')
+        .upsert(profPayload, { onConflict: 'qr_id' });
+      if (profErr) {
+        throw new Error(formatSupabaseError(profErr, 'Failed saving updated Smart Profile'));
+      }
+    }
+
+    const refreshed = await this.getQRBySlug(hydrated.slug);
+    if (!refreshed) {
+      throw new Error('Saved changes, but failed to reload updated card.');
+    }
+    return refreshed;
+  },
+
+  async authenticateClientPortal(input: {
+    whatsapp?: string;
+    email?: string;
+    pin: string;
+  }): Promise<{ client: SavedClientRecord; cards: DynamicQR[] }> {
+    const rawWa = (input.whatsapp || '').trim();
+    const normWa = rawWa ? normalizePhoneNumber(rawWa) : '';
+    const digits = sanitizePhoneDigits(normWa);
+    const cleanEmail = (input.email || '').trim().toLowerCase();
+    const cleanPin = (input.pin || '').trim();
+
+    if (!rawWa && !cleanEmail) {
+      throw new Error('Enter your registered WhatsApp Number or Email.');
+    }
+    if (rawWa && !isValidPhone(normWa)) {
+      throw new Error('Enter a valid WhatsApp Number (7–15 digits).');
+    }
+    if (cleanEmail && !isValidEmail(cleanEmail)) {
+      throw new Error('Enter a valid Email address.');
+    }
+    if (!isValidFourDigitPin(cleanPin)) {
+      throw new Error('Enter your 4-digit PIN.');
+    }
+
+    const [{ data: clientsRow }, workspace] = await Promise.all([
+      supabase
+        .from('qr_codes')
+        .select('qr_style_json')
+        .eq('slug', SYSTEM_CLIENTS_SLUG)
+        .maybeSingle(),
+      this.loadWorkspaceData(),
+    ]);
+
+    const clientsStyle = clientsRow
+      ? parseJsonObject((clientsRow as { qr_style_json: unknown }).qr_style_json)
+      : null;
+    const registryList: SavedClientRecord[] = Array.isArray(clientsStyle?.clients)
+      ? (clientsStyle.clients as SavedClientRecord[]).filter(
+          (c) => Boolean(c && typeof c === 'object' && c.clientId)
+        )
+      : [];
+
+    const phonesMatch = (a: string, b: string) =>
+      Boolean(a && b && (a === b || a.endsWith(b) || b.endsWith(a)));
+
+    let matchedClient = registryList.find((c) => {
+      const cDigits = sanitizePhoneDigits(c.whatsapp || '');
+      const cEmail = (c.email || '').trim().toLowerCase();
+      return phonesMatch(digits, cDigits) || Boolean(cleanEmail && cEmail && cEmail === cleanEmail);
+    });
+
+    if (!matchedClient) {
+      // Fallback check on QR clientSignIn records
+      for (const q of workspace.qrs) {
+        const si = q.clientSignIn;
+        if (!si) continue;
+        const siDigits = sanitizePhoneDigits(si.whatsapp || '');
+        const siEmail = (si.email || '').trim().toLowerCase();
+        if (
+          phonesMatch(digits, siDigits) ||
+          Boolean(cleanEmail && siEmail && siEmail === cleanEmail)
+        ) {
+          matchedClient = {
+            clientId: si.clientId,
+            whatsapp: si.whatsapp,
+            email: si.email,
+            pinHash: si.pinHash,
+            pinSalt: si.pinSalt,
+            name: q.clientName,
+            createdAt: si.signedInAt || q.createdAt,
+            updatedAt: q.updatedAt,
+          };
+          break;
+        }
+      }
+    }
+
+    if (!matchedClient) {
+      throw new Error('No TAPZO client account found for those details.');
+    }
+
+    if (!matchedClient.pinHash || !matchedClient.pinSalt) {
+      throw new Error(
+        'This account does not have a 4-digit PIN set yet. Tap "Forgot PIN?" to request an admin PIN setup.'
+      );
+    }
+
+    const ok = await verifyFourDigitPin(cleanPin, matchedClient.pinHash, matchedClient.pinSalt);
+    if (!ok) {
+      throw new Error('Incorrect 4-digit PIN. Please try again or tap "Forgot PIN?".');
+    }
+
+    const clientDigits = sanitizePhoneDigits(matchedClient.whatsapp || '');
+    const clientEmail = (matchedClient.email || '').trim().toLowerCase();
+
+    const ownedCards = workspace.qrs.filter((q) => {
+      const si = q.clientSignIn;
+      if (!si) return false;
+      if (matchedClient?.clientId && si.clientId === matchedClient.clientId) return true;
+      const siDigits = sanitizePhoneDigits(si.whatsapp || '');
+      const siEmail = (si.email || '').trim().toLowerCase();
+      return (
+        phonesMatch(clientDigits, siDigits) ||
+        Boolean(clientEmail && siEmail && clientEmail === siEmail)
+      );
+    });
+
+    return {
+      client: matchedClient,
+      cards: ownedCards,
+    };
+  },
+
+  async bulkPauseQRs(ids: string[]): Promise<number> {
+    const cleanIds = Array.from(new Set(ids.filter(Boolean)));
+    if (cleanIds.length === 0) return 0;
+    const now = new Date().toISOString();
+    const { error } = await supabase
+      .from('qr_codes')
+      .update({ status: 'PAUSED', updated_at: now })
+      .in('id', cleanIds);
+    if (error) {
+      throw new Error(formatSupabaseError(error, 'Failed to pause selected QR cards'));
+    }
+    return cleanIds.length;
+  },
+
+  async bulkExtendQRs(ids: string[], months = 1): Promise<number> {
+    const cleanIds = Array.from(new Set(ids.filter(Boolean)));
+    if (cleanIds.length === 0) return 0;
+    let updatedCount = 0;
+    for (const id of cleanIds) {
+      const updated = await this.extendQrValidity(id, { months });
+      if (updated) updatedCount++;
+    }
+    return updatedCount;
+  },
+
+  async bulkDeleteQRs(ids: string[]): Promise<number> {
+    const cleanIds = Array.from(new Set(ids.filter(Boolean)));
+    if (cleanIds.length === 0) return 0;
+
+    const { error: scanErr } = await supabase.from('scan_logs').delete().in('qr_id', cleanIds);
+    if (scanErr) throw new Error(formatSupabaseError(scanErr, 'Failed to clean scan logs'));
+
+    const { error: profErr } = await supabase.from('smart_profiles').delete().in('qr_id', cleanIds);
+    if (profErr) throw new Error(formatSupabaseError(profErr, 'Failed to delete smart profiles'));
+
+    const { error: qrErr } = await supabase.from('qr_codes').delete().in('id', cleanIds);
+    if (qrErr) throw new Error(formatSupabaseError(qrErr, 'Failed to delete selected QR codes'));
+
+    const idSet = new Set(cleanIds);
+    writeLocalJson(
+      LOCAL_PREF_KEYS.ALERTS,
+      this.getAlerts().filter((a) => !idSet.has(a.qrId))
+    );
+    return cleanIds.length;
+  },
+
+  async extendQrValidity(
+    qrId: string,
+    spec: {
+      planKey?: RenewalPlanKey;
+      months?: number;
+      days?: number;
+      customDateIso?: string;
+    }
+  ): Promise<DynamicQR | null> {
+    const { data: existingData, error: fetchErr } = await supabase
+      .from('qr_codes')
+      .select('*')
+      .eq('id', qrId)
+      .maybeSingle();
+
+    if (fetchErr) throw new Error(formatSupabaseError(fetchErr, 'Failed to load QR for validity update'));
+    if (!existingData) return null;
+
+    const existingRow = existingData as DbQrCodeRow;
+    const { data: profData } = await supabase
+      .from('smart_profiles')
+      .select('*')
+      .eq('qr_id', qrId)
+      .maybeSingle();
+
+    const current = hydrateQrRow(existingRow, (profData as DbSmartProfileRow | null) || null);
+    const now = new Date().toISOString();
+
+    let nextExpiresAt = current.expiresAt;
+    if (spec.planKey) {
+      nextExpiresAt = extendExpiryByPlan(current.expiresAt, spec.planKey);
+    } else if (typeof spec.months === 'number' && spec.months > 0) {
+      nextExpiresAt = addMonthsIso(current.expiresAt, spec.months);
+    } else if (typeof spec.days === 'number' && spec.days > 0) {
+      nextExpiresAt = addDaysIso(current.expiresAt, spec.days);
+    } else if (spec.customDateIso) {
+      const parsedDate = new Date(spec.customDateIso);
+      if (Number.isNaN(parsedDate.getTime())) {
+        throw new Error('Please choose a valid expiry date.');
+      }
+      parsedDate.setHours(23, 59, 59, 999);
+      nextExpiresAt = parsedDate.toISOString();
+    }
+
+    return this.updateQR(qrId, {
+      cardType: 'SUBSCRIPTION',
+      validityMonths: current.validityMonths || 6,
+      activatedAt: current.activatedAt || now,
+      expiresAt: nextExpiresAt,
+      status: 'ACTIVE',
+    });
+  },
+
+  async submitRenewalNotification(
+    slug: string,
+    input: {
+      planKey: RenewalPlanKey;
+      utrNumber: string;
+      clientNameOrEmail: string;
+      clientUpiId?: string;
+    }
+  ): Promise<{ qr: DynamicQR; notification: RenewalNotification }> {
+    const cleanSlug = slug.trim().toLowerCase();
+    if (!cleanSlug || isSystemSlug(cleanSlug)) {
+      throw new Error('Invalid QR card.');
+    }
+
+    const utr = input.utrNumber.trim();
+    if (!utr) {
+      throw new Error('Please enter your UTR Number.');
+    }
+    if (!isValidUtrNumber(utr)) {
+      throw new Error('Enter a valid UTR Number (at least 6 letters or digits).');
+    }
+
+    const clientNameOrEmail = input.clientNameOrEmail.trim().slice(0, 160);
+    if (!clientNameOrEmail) {
+      throw new Error('Please enter your Client Name or Email.');
+    }
+
+    const clientUpiId = (input.clientUpiId || '').trim().slice(0, 120);
+    if (clientUpiId && !isValidUpiId(clientUpiId)) {
+      throw new Error('Enter a valid Client UPI ID containing "@" (or leave it blank).');
+    }
+
+    if (inFlightRenewalSubmissions.has(cleanSlug)) {
+      throw new Error('Payment submission is already in progress. Please wait.');
+    }
+    inFlightRenewalSubmissions.add(cleanSlug);
+
+    try {
+      const { data: existingData, error: fetchErr } = await supabase
+        .from('qr_codes')
+        .select('*')
+        .eq('slug', cleanSlug)
+        .maybeSingle();
+
+      if (fetchErr) throw new Error(formatSupabaseError(fetchErr, 'Failed to load card for renewal'));
+      if (!existingData) throw new Error('QR card not found.');
+
+      const existingRow = existingData as DbQrCodeRow;
+      const { data: profData } = await supabase
+        .from('smart_profiles')
+        .select('*')
+        .eq('qr_id', existingRow.id)
+        .maybeSingle();
+
+      const current = hydrateQrRow(existingRow, (profData as DbSmartProfileRow | null) || null);
+      const styleObj = parseJsonObject(existingRow.qr_style_json) || {};
+      const existingMeta = (styleObj._tapzo as TapzoStyleMeta | undefined) || {};
+      const existingRequests: RenewalNotification[] = Array.isArray(existingMeta.renewalRequests)
+        ? existingMeta.renewalRequests
+        : [];
+
+      const normalizedUtr = normalizeUtrNumber(utr);
+      const hasDuplicateUtr = existingRequests.some(
+        (req) => normalizeUtrNumber(req.utrNumber || '') === normalizedUtr
+      );
+      if (hasDuplicateUtr) {
+        throw new Error('This UTR number has already been submitted for this card.');
+      }
+
+      const pubSettings = await this.getPublicRenewalSettings();
+      const planMeta = getRenewalPlanMeta(input.planKey);
+      const planPrice = pubSettings.renewalPricing[input.planKey] ?? 0;
+      const now = new Date().toISOString();
+
+      const notification: RenewalNotification = {
+        id: generateId('ren'),
+        qrId: existingRow.id,
+        slug: existingRow.slug,
+        cardName: getQrCardDisplayName(current),
+        clientNameOrEmail,
+        ...(clientUpiId ? { clientUpiId } : {}),
+        utrNumber: utr,
+        planKey: input.planKey,
+        planLabel: planMeta.label,
+        price: planPrice,
+        status: 'PENDING',
+        createdAt: now,
+      };
+
+      const nextStylePayload = buildDbStylePayload(current.customization, {
+        ...existingMeta,
+        renewalRequests: [notification, ...existingRequests].slice(0, 50),
+      });
+
+      const { data: updatedRow, error: updateErr } = await supabase
+        .from('qr_codes')
+        .update({
+          qr_style_json: nextStylePayload,
+          updated_at: now,
+        })
+        .eq('id', existingRow.id)
+        .select('*')
+        .single();
+
+      if (updateErr || !updatedRow) {
+        throw new Error(formatSupabaseError(updateErr, 'Failed to submit renewal confirmation'));
+      }
+
+      return {
+        qr: hydrateQrRow(updatedRow as DbQrCodeRow, (profData as DbSmartProfileRow | null) || null),
+        notification,
+      };
+    } finally {
+      inFlightRenewalSubmissions.delete(cleanSlug);
+    }
+  },
+
+  async approveRenewalNotification(
+    qrId: string,
+    notificationId: string
+  ): Promise<{ qr: DynamicQR; notification: RenewalNotification }> {
+    const { data: existingData, error: fetchErr } = await supabase
+      .from('qr_codes')
+      .select('*')
+      .eq('id', qrId)
+      .maybeSingle();
+
+    if (fetchErr) throw new Error(formatSupabaseError(fetchErr, 'Failed to load renewal request'));
+    if (!existingData) throw new Error('QR card was not found.');
+
+    const existingRow = existingData as DbQrCodeRow;
+    const { data: profData } = await supabase
+      .from('smart_profiles')
+      .select('*')
+      .eq('qr_id', qrId)
+      .maybeSingle();
+
+    const current = hydrateQrRow(existingRow, (profData as DbSmartProfileRow | null) || null);
+    const styleObj = parseJsonObject(existingRow.qr_style_json) || {};
+    const existingMeta = (styleObj._tapzo as TapzoStyleMeta | undefined) || {};
+    const existingRequests: RenewalNotification[] = Array.isArray(existingMeta.renewalRequests)
+      ? existingMeta.renewalRequests
+      : [];
+
+    const targetNotif = existingRequests.find((r) => r.id === notificationId);
+    if (!targetNotif) {
+      throw new Error('Renewal notification was not found.');
+    }
+
+    const now = new Date().toISOString();
+    const nextExpiresAt = extendExpiryByPlan(current.expiresAt, targetNotif.planKey);
+    const approvedNotification: RenewalNotification = {
+      ...targetNotif,
+      status: 'APPROVED',
+      approvedAt: now,
+    };
+
+    const nextRequests = existingRequests.map((r) =>
+      r.id === notificationId ? approvedNotification : r
+    );
+
+    const updated = await this.updateQR(qrId, {
+      cardType: 'SUBSCRIPTION',
+      validityMonths: current.validityMonths || 6,
+      activatedAt: current.activatedAt || now,
+      expiresAt: nextExpiresAt,
+      status: 'ACTIVE',
+      renewalRequests: nextRequests,
+    });
+
+    if (!updated) {
+      throw new Error('Unable to finalize renewal approval.');
+    }
+
+    return {
+      qr: updated,
+      notification: approvedNotification,
+    };
+  },
+
+  async sendExpiryAlertViaApi(
+    qr: DynamicQR,
+    settings: AppSettings
+  ): Promise<{
+    channel: 'whatsapp_api' | 'whatsapp_link' | 'mailto';
+    targetUrl?: string;
+    message: string;
+    apiError?: string;
+  }> {
+    const message = renderExpiryAlertMessage(settings.expiryAlertTemplate, qr);
+    const clientWhatsapp =
+      qr.clientSignIn?.whatsapp ||
+      qr.whatsapp.phone ||
+      qr.profile.whatsapp ||
+      qr.profile.phone ||
+      '';
+    const clientEmail = qr.clientSignIn?.email || qr.profile.email || '';
+
+    const apiConfig = settings.whatsappApi;
+    const apiCheck = apiConfig?.endpointUrl
+      ? validateUrl(apiConfig.endpointUrl, ['https:', 'http:'], false)
+      : { valid: false, normalized: '' };
+
+    if (apiConfig?.enabled && apiCheck.valid && apiCheck.normalized && apiConfig.apiKey) {
+      try {
+        const res = await fetch(apiCheck.normalized, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${apiConfig.apiKey}`,
+          },
+          body: JSON.stringify({
+            to: normalizePhoneNumber(clientWhatsapp),
+            phoneNumberId: apiConfig.senderPhoneId,
+            message,
+            slug: qr.slug,
+            cardName: getQrCardDisplayName(qr),
+          }),
+        });
+        if (res.ok) {
+          return { channel: 'whatsapp_api', message };
+        }
+        const fallbackWa = clientWhatsapp ? buildWhatsAppUrl(clientWhatsapp, message) : '';
+        return {
+          channel: 'whatsapp_link',
+          targetUrl: fallbackWa || undefined,
+          message,
+          apiError: `WhatsApp API responded with status ${res.status}; prepared fallback WhatsApp link.`,
+        };
+      } catch (err) {
+        const fallbackWa = clientWhatsapp ? buildWhatsAppUrl(clientWhatsapp, message) : '';
+        return {
+          channel: 'whatsapp_link',
+          targetUrl: fallbackWa || undefined,
+          message,
+          apiError:
+            err instanceof Error
+              ? `WhatsApp API unreachable (${err.message}); prepared fallback link.`
+              : 'WhatsApp API request failed; prepared fallback link.',
+        };
+      }
+    }
+
+    const waLink = clientWhatsapp ? buildWhatsAppUrl(clientWhatsapp, message) : '';
+    if (waLink) {
+      return {
+        channel: 'whatsapp_link',
+        targetUrl: waLink,
+        message,
+      };
+    }
+
+    if (clientEmail && isValidEmail(clientEmail)) {
+      const subject = `TAPZO Card Renewal Notice — ${getQrCardDisplayName(qr)} (${qr.slug})`;
+      return {
+        channel: 'mailto',
+        targetUrl: `mailto:${encodeURIComponent(clientEmail)}?subject=${encodeURIComponent(
+          subject
+        )}&body=${encodeURIComponent(message)}`,
+        message,
+      };
+    }
+
+    return {
+      channel: 'whatsapp_link',
+      message,
+    };
   },
 
   async seedSampleCards(): Promise<number> {

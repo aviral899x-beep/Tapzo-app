@@ -2,28 +2,55 @@ import React, { useMemo, useState } from 'react';
 import {
   Activity,
   BarChart3,
+  Bell,
+  Calendar,
   Check,
+  CheckCircle2,
+  Clock,
   Copy,
   CopyPlus,
   Download,
   Edit3,
+  ExternalLink,
+  FileSpreadsheet,
+  KeyRound,
   Loader2,
+  Mail,
   Pause,
   Play,
   Plus,
   Printer,
   QrCode,
   Search,
+  Send,
   Smartphone,
   Trash2,
   UserCheck,
 } from 'lucide-react';
-import { ConfirmModal } from './ConfirmModal';
-import { QRCodeGraphic } from './QRCodeGraphic';
-import { QuickAssignModal } from './QuickAssignModal';
-import { qrService } from './qrService';
-import { AppSettings, DynamicQR, QRMode, QRStatus, ScanLog } from './types/qr';
-import { downloadQRPng, downloadQRSvg } from './qrExport';
+import { AdminResetPinModal } from '../components/AdminResetPinModal';
+import { ConfirmModal } from '../components/ConfirmModal';
+import { CustomValidityModal } from '../components/CustomValidityModal';
+import { QRCodeGraphic } from '../components/QRCodeGraphic';
+import { QuickAssignModal } from '../components/QuickAssignModal';
+import { qrService } from '../services/qrService';
+import {
+  AppSettings,
+  DynamicQR,
+  QRMode,
+  QRStatus,
+  RenewalNotification,
+  RenewalPlanKey,
+  ScanLog,
+} from '../types/qr';
+import { downloadQRPng, downloadQRSvg } from '../utils/qrExport';
+import {
+  buildRenewalApprovalEmailHref,
+  formatExpiryDate,
+  formatInrPrice,
+  getDaysUntilExpiry,
+  getSubscriptionDisplayStatus,
+  isSubscriptionExpiringSoon,
+} from '../utils/subscription';
 
 interface DashboardViewProps {
   qrs: DynamicQR[];
@@ -58,6 +85,23 @@ interface DashboardViewProps {
   ) => Promise<void> | void;
   onToggleStatus: (id: string) => Promise<void> | void;
   onDeleteQR: (id: string) => Promise<void> | void;
+  onExtendValidity: (
+    qrId: string,
+    spec: {
+      planKey?: RenewalPlanKey;
+      months?: number;
+      days?: number;
+      customDateIso?: string;
+    }
+  ) => Promise<void>;
+  onApproveRenewalNotification: (
+    qrId: string,
+    notificationId: string
+  ) => Promise<{ qr: DynamicQR; notification: RenewalNotification } | null>;
+  onResetClientPin: (qrId: string, newPin: string) => Promise<void>;
+  onBulkPauseQRs: (ids: string[]) => Promise<void>;
+  onBulkExtendQRs: (ids: string[]) => Promise<void>;
+  onBulkDeleteQRs: (ids: string[]) => Promise<void>;
   onSimulateScan: (qr: DynamicQR) => void;
   onViewAnalytics: (qrId: string) => void;
   onOpenPrintStudio: (qrIds?: string[]) => void;
@@ -84,19 +128,60 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onQuickAssignQR,
   onToggleStatus,
   onDeleteQR,
+  onExtendValidity,
+  onApproveRenewalNotification,
+  onResetClientPin,
+  onBulkPauseQRs,
+  onBulkExtendQRs,
+  onBulkDeleteQRs,
   onSimulateScan,
   onViewAnalytics,
   onOpenPrintStudio,
   onOpenSettings,
 }) => {
+  const [activeTab, setActiveTab] = useState<'cards' | 'notifications'>('cards');
   const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'ALL' | QRStatus>('ALL');
+  const [statusFilter, setStatusFilter] = useState<
+    'ALL' | QRStatus | 'EXPIRING_SOON' | 'EXPIRED'
+  >('ALL');
   const [modeFilter, setModeFilter] = useState<'ALL' | QRMode>('ALL');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [downloadMenuId, setDownloadMenuId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<DynamicQR | null>(null);
   const [assignTarget, setAssignTarget] = useState<DynamicQR | null>(null);
+  const [validityTarget, setValidityTarget] = useState<DynamicQR | null>(null);
+  const [pinResetTarget, setPinResetTarget] = useState<DynamicQR | null>(null);
+  const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
+  const [bulkBusy, setBulkBusy] = useState<'pause' | 'extend' | 'delete' | null>(null);
+  const [extendingId, setExtendingId] = useState<string | null>(null);
+  const [sendingAlertId, setSendingAlertId] = useState<string | null>(null);
+  const [approvingNotifId, setApprovingNotifId] = useState<string | null>(null);
+  const [actionBanner, setActionBanner] = useState<{
+    message: string;
+    href?: string;
+    hrefLabel?: string;
+  } | null>(null);
+
+  const renewalNotifications = useMemo(() => {
+    const all: RenewalNotification[] = [];
+    for (const qr of qrs) {
+      if (Array.isArray(qr.renewalRequests)) {
+        for (const req of qr.renewalRequests) {
+          all.push(req);
+        }
+      }
+    }
+    return all.sort((a, b) => {
+      if (a.status !== b.status) return a.status === 'PENDING' ? -1 : 1;
+      return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+    });
+  }, [qrs]);
+
+  const pendingNotificationCount = useMemo(
+    () => renewalNotifications.filter((n) => n.status === 'PENDING').length,
+    [renewalNotifications]
+  );
 
   const stats = useMemo(() => {
     const localTotal = qrs.length;
@@ -115,10 +200,22 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     return { total, active, paused, totalScans, scansToday };
   }, [qrs, scans, liveSummary]);
 
+  const expiringSoonCount = useMemo(
+    () => qrs.filter((q) => isSubscriptionExpiringSoon(q)).length,
+    [qrs]
+  );
+
   const filteredQrs = useMemo(() => {
     const query = search.trim().toLowerCase();
     return qrs.filter((q) => {
-      if (statusFilter !== 'ALL' && q.status !== statusFilter) return false;
+      const displayStatus = getSubscriptionDisplayStatus(q);
+      if (statusFilter === 'EXPIRING_SOON') {
+        if (!isSubscriptionExpiringSoon(q)) return false;
+      } else if (statusFilter === 'EXPIRED') {
+        if (displayStatus !== 'Expired') return false;
+      } else if (statusFilter !== 'ALL' && q.status !== statusFilter) {
+        return false;
+      }
       if (modeFilter !== 'ALL' && q.mode !== modeFilter) return false;
       if (!query) return true;
       const haystack = [
@@ -130,13 +227,152 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         q.redirect.targetUrl,
         q.whatsapp.phone,
         q.upi.upiId,
+        q.clientSignIn?.whatsapp || '',
+        q.clientSignIn?.email || '',
         q.batchName || '',
+        q.note || '',
       ]
         .join(' ')
         .toLowerCase();
       return haystack.includes(query);
     });
   }, [qrs, search, statusFilter, modeFilter]);
+
+  const handleExportCsv = () => {
+    const exportList = filteredQrs.length > 0 ? filteredQrs : qrs;
+    if (exportList.length === 0) return;
+    const csv = qrService.exportQRsCsv(exportList, settings);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `tapzo-cards-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    setActionBanner({
+      message: `Exported ${exportList.length} card ${exportList.length === 1 ? 'record' : 'records'} to CSV.`,
+    });
+  };
+
+  const handleBulkPause = async () => {
+    if (selectedIds.length === 0 || bulkBusy) return;
+    setBulkBusy('pause');
+    try {
+      const count = selectedIds.length;
+      await onBulkPauseQRs(selectedIds);
+      setSelectedIds([]);
+      setActionBanner({ message: `Paused ${count} selected QR cards in Supabase.` });
+    } finally {
+      setBulkBusy(null);
+    }
+  };
+
+  const handleBulkExtend = async () => {
+    if (selectedIds.length === 0 || bulkBusy) return;
+    setBulkBusy('extend');
+    try {
+      const count = selectedIds.length;
+      await onBulkExtendQRs(selectedIds);
+      setSelectedIds([]);
+      setActionBanner({
+        message: `Extended subscription validity by +1 Month on ${count} selected QR cards in Supabase.`,
+      });
+    } finally {
+      setBulkBusy(null);
+    }
+  };
+
+  const handleConfirmBulkDelete = async () => {
+    if (selectedIds.length === 0 || bulkBusy) return;
+    setBulkBusy('delete');
+    try {
+      const count = selectedIds.length;
+      await onBulkDeleteQRs(selectedIds);
+      setSelectedIds([]);
+      setBulkDeleteOpen(false);
+      setActionBanner({ message: `Deleted ${count} selected QR cards from Supabase.` });
+    } finally {
+      setBulkBusy(null);
+    }
+  };
+
+  const handleQuickPlusOneMonth = async (qrId: string) => {
+    if (extendingId) return;
+    setExtendingId(qrId);
+    try {
+      await onExtendValidity(qrId, { months: 1 });
+      setActionBanner({ message: 'Extended subscription validity by +1 Month in Supabase.' });
+    } finally {
+      setExtendingId(null);
+    }
+  };
+
+  const handleSendExpiryAlert = async (qr: DynamicQR) => {
+    if (sendingAlertId) return;
+    setSendingAlertId(qr.id);
+    try {
+      const res = await qrService.sendExpiryAlertViaApi(qr, settings);
+      if (res.channel === 'whatsapp_api') {
+        setActionBanner({
+          message: `Expiry alert dispatched via WhatsApp API for ${qr.slug}.`,
+        });
+      } else if (res.targetUrl) {
+        const anchor = document.createElement('a');
+        anchor.href = res.targetUrl;
+        anchor.target = '_blank';
+        anchor.rel = 'noopener noreferrer';
+        document.body.appendChild(anchor);
+        anchor.click();
+        document.body.removeChild(anchor);
+        setActionBanner({
+          message:
+            res.apiError ||
+            `Prepared expiry alert message for ${qr.slug} using your Alert Template.`,
+          href: res.targetUrl,
+          hrefLabel: res.channel === 'mailto' ? 'Open Email Draft' : 'Open WhatsApp Alert',
+        });
+      } else {
+        navigator.clipboard?.writeText(res.message);
+        setActionBanner({
+          message: `No client WhatsApp/Email stored on ${qr.slug}. Alert text copied to clipboard.`,
+        });
+      }
+    } finally {
+      setSendingAlertId(null);
+    }
+  };
+
+  const handleApproveNotification = async (notif: RenewalNotification) => {
+    if (approvingNotifId) return;
+    setApprovingNotifId(notif.id);
+    try {
+      const result = await onApproveRenewalNotification(notif.qrId, notif.id);
+      if (result) {
+        const adminEmail =
+          settings.adminProfile?.notificationEmail ||
+          settings.notifications?.alertEmail ||
+          '';
+        const mailtoHref = adminEmail
+          ? buildRenewalApprovalEmailHref(
+              adminEmail,
+              result.notification,
+              result.qr.expiresAt || new Date().toISOString()
+            )
+          : '';
+        setActionBanner({
+          message: `Approved ${result.notification.planLabel} for ${result.notification.cardName} (${result.qr.slug}). New expiry: ${formatExpiryDate(result.qr.expiresAt)}.${
+            adminEmail ? ` Admin email alert prepared for ${adminEmail}.` : ''
+          }`,
+          href: mailtoHref || undefined,
+          hrefLabel: mailtoHref ? 'Send Admin Email Alert' : undefined,
+        });
+      }
+    } finally {
+      setApprovingNotifId(null);
+    }
+  };
 
   const handleCopyLink = (qr: DynamicQR) => {
     const url = qrService.getResolverUrl(qr.slug, settings);
@@ -238,68 +474,310 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
       </div>
 
-      {/* Filter, Search & Bulk Print Bar */}
-      <div className="tapzo-card rounded-xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div className="relative flex-1 max-w-md">
-          <Search className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search by title, client, slug, URL, or batch..."
-            className="w-full pl-10 pr-4 py-2 text-sm bg-[#060911] border border-slate-800 rounded-lg text-white placeholder:text-slate-500 focus:outline-none focus:border-[#3B82F6] transition-colors"
-          />
-        </div>
-
-        <div className="flex flex-wrap items-center gap-3">
-          {selectedIds.length > 0 && (
-            <button
-              type="button"
-              onClick={() => onOpenPrintStudio(selectedIds)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white transition-colors cursor-pointer whitespace-nowrap"
-            >
-              <Printer className="w-3.5 h-3.5" />
-              Print Selected ({selectedIds.length})
-            </button>
-          )}
-
-          {/* Segmented Status Filter */}
-          <div
-            className="inline-flex items-center p-1 bg-[#060911] border border-slate-800 rounded-lg"
-            role="group"
-            aria-label="Filter by status"
+      {/* Admin Dashboard Tabs: Live QR Cards vs Notifications */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="inline-flex items-center p-1 bg-[#0B0F19] border border-slate-800 rounded-xl">
+          <button
+            type="button"
+            onClick={() => setActiveTab('cards')}
+            className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+              activeTab === 'cards'
+                ? 'bg-[#2563EB] text-white'
+                : 'text-slate-400 hover:text-white'
+            }`}
           >
-            {(['ALL', 'ACTIVE', 'PAUSED'] as const).map((status) => (
-              <button
-                key={status}
-                type="button"
-                onClick={() => setStatusFilter(status)}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  statusFilter === status
-                    ? 'bg-[#2563EB] text-white'
-                    : 'text-slate-400 hover:text-white'
+            <QrCode className="w-3.5 h-3.5" />
+            Live QR Cards
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('notifications')}
+            className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+              activeTab === 'notifications'
+                ? 'bg-[#2563EB] text-white'
+                : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            <Bell className="w-3.5 h-3.5" />
+            Notifications
+            {pendingNotificationCount > 0 && (
+              <span
+                className={`px-1.5 py-0.5 rounded text-[11px] font-bold ${
+                  activeTab === 'notifications'
+                    ? 'bg-white/20 text-white'
+                    : 'bg-[#2563EB] text-white'
                 }`}
               >
-                {status === 'ALL' ? 'All' : status === 'ACTIVE' ? 'Active' : 'Paused'}
-              </button>
-            ))}
+                {pendingNotificationCount}
+              </span>
+            )}
+          </button>
+        </div>
+
+        {actionBanner && (
+          <div className="flex flex-wrap items-center gap-3 px-3.5 py-2 rounded-xl bg-emerald-500/10 border border-emerald-500/35 text-xs text-emerald-200">
+            <span>{actionBanner.message}</span>
+            {actionBanner.href && (
+              <a
+                href={actionBanner.href}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 font-semibold text-[#60A5FA] hover:underline"
+              >
+                {actionBanner.hrefLabel || 'Open'}
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            )}
+            <button
+              type="button"
+              onClick={() => setActionBanner(null)}
+              className="text-slate-400 hover:text-white cursor-pointer"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+      </div>
+
+      {activeTab === 'notifications' ? (
+        <div className="tapzo-card rounded-xl overflow-hidden">
+          <div className="px-5 py-4 border-b border-slate-800 bg-[#0B0F19] flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-bold text-white font-display">
+                Subscription Renewal Notifications
+              </h2>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Manual UPI payment confirmations submitted by clients on expired or paused TAPZO
+                cards.
+              </p>
+            </div>
+            <span className="text-xs text-slate-400 tabular-nums">
+              {pendingNotificationCount} pending · {renewalNotifications.length} total
+            </span>
           </div>
 
-          {/* Mode Selector */}
-          <select
-            value={modeFilter}
-            onChange={(e) => setModeFilter(e.target.value as 'ALL' | QRMode)}
-            aria-label="Filter by QR mode"
-            className="px-3 py-2 text-xs font-medium bg-[#060911] border border-slate-800 rounded-lg text-slate-200 focus:outline-none focus:border-[#3B82F6] cursor-pointer"
-          >
-            <option value="ALL">All Modes</option>
-            <option value="SMART_PROFILE">Smart Profile</option>
-            <option value="REDIRECT_URL">Direct URL</option>
-            <option value="WHATSAPP">WhatsApp</option>
-            <option value="UPI_PAYMENT">UPI Payment</option>
-          </select>
+          {renewalNotifications.length === 0 ? (
+            <div className="p-12 text-center space-y-2">
+              <Bell className="w-8 h-8 text-[#60A5FA] mx-auto" />
+              <div className="text-sm font-semibold text-white">No Renewal Notifications Yet</div>
+              <p className="text-xs text-slate-400 max-w-md mx-auto">
+                Notifications appear here only after a client completes payment, enters their UTR
+                number and Name or Email on the TAPZO Renewal screen, and clicks &ldquo;Confirm
+                Payment Submitted&rdquo;.
+              </p>
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-800/80">
+              {renewalNotifications.map((notif) => (
+                <div
+                  key={notif.id}
+                  className="px-5 py-4 flex flex-col md:flex-row md:items-center justify-between gap-4 hover:bg-blue-500/5"
+                >
+                  <div className="space-y-1.5 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <span className="font-semibold text-white text-sm">{notif.cardName}</span>
+                      <span className="text-slate-500">·</span>
+                      <span className="font-mono text-[#60A5FA]">{notif.slug}</span>
+                      <span className="text-slate-500">·</span>
+                      <span
+                        className={`font-semibold ${
+                          notif.status === 'APPROVED' ? 'text-emerald-400' : 'text-amber-300'
+                        }`}
+                      >
+                        {notif.status === 'APPROVED' ? 'Approved & Extended' : 'Pending Verification'}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-x-6 gap-y-1 text-xs text-slate-300 pt-1">
+                      <div>
+                        <span className="text-slate-500">Client Name / Email: </span>
+                        <span className="text-white font-medium">{notif.clientNameOrEmail}</span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500">Client UPI ID: </span>
+                        <span className="font-mono text-slate-200">
+                          {notif.clientUpiId || 'Not entered'}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500">UTR Number: </span>
+                        <span className="font-mono font-semibold text-[#60A5FA]">
+                          {notif.utrNumber}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500">Plan: </span>
+                        <span className="text-white font-semibold tabular-nums">
+                          {notif.planLabel} ({formatInrPrice(notif.price)})
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="text-[11px] text-slate-500 tabular-nums">
+                      Submitted {new Date(notif.createdAt).toLocaleString()}
+                      {notif.approvedAt
+                        ? ` · Approved ${new Date(notif.approvedAt).toLocaleString()}`
+                        : ''}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    {notif.status === 'PENDING' ? (
+                      <button
+                        type="button"
+                        disabled={approvingNotifId === notif.id}
+                        onClick={() => void handleApproveNotification(notif)}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60"
+                      >
+                        {approvingNotifId === notif.id ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                        )}
+                        Approve &amp; Extend
+                      </button>
+                    ) : (
+                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-400">
+                        <CheckCircle2 className="w-4 h-4" />
+                        Approved
+                      </span>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
-      </div>
+      ) : (
+        <>
+          {/* Filter, Search, Export CSV & Bulk Actions */}
+          <div className="tapzo-card rounded-xl p-4 space-y-3">
+            <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+              <div className="relative flex-1 max-w-md">
+                <Search className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Search by title, client, slug, phone, email, or batch..."
+                  className="w-full pl-10 pr-4 py-2 text-sm bg-[#060911] border border-slate-800 rounded-lg text-white placeholder:text-slate-500 focus:outline-none focus:border-[#3B82F6] transition-colors"
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5">
+                {/* Segmented Status Filter */}
+                <div
+                  className="inline-flex flex-wrap items-center p-1 bg-[#060911] border border-slate-800 rounded-lg"
+                  role="group"
+                  aria-label="Filter by status"
+                >
+                  {(['ALL', 'ACTIVE', 'EXPIRING_SOON', 'EXPIRED', 'PAUSED'] as const).map(
+                    (status) => (
+                      <button
+                        key={status}
+                        type="button"
+                        onClick={() => setStatusFilter(status)}
+                        className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                          statusFilter === status
+                            ? 'bg-[#2563EB] text-white'
+                            : 'text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        {status === 'ALL'
+                          ? 'All'
+                          : status === 'ACTIVE'
+                            ? 'Active'
+                            : status === 'EXPIRING_SOON'
+                              ? `Expiring Soon${expiringSoonCount > 0 ? ` (${expiringSoonCount})` : ''}`
+                              : status === 'EXPIRED'
+                                ? 'Expired'
+                                : 'Paused'}
+                      </button>
+                    )
+                  )}
+                </div>
+
+                {/* Mode Selector */}
+                <select
+                  value={modeFilter}
+                  onChange={(e) => setModeFilter(e.target.value as 'ALL' | QRMode)}
+                  aria-label="Filter by QR mode"
+                  className="px-3 py-2 text-xs font-medium bg-[#060911] border border-slate-800 rounded-lg text-slate-200 focus:outline-none focus:border-[#3B82F6] cursor-pointer"
+                >
+                  <option value="ALL">All Modes</option>
+                  <option value="SMART_PROFILE">Smart Profile</option>
+                  <option value="REDIRECT_URL">Direct URL</option>
+                  <option value="WHATSAPP">WhatsApp</option>
+                  <option value="UPI_PAYMENT">UPI Payment</option>
+                </select>
+
+                {/* Export CSV */}
+                <button
+                  type="button"
+                  onClick={handleExportCsv}
+                  disabled={qrs.length === 0}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border border-slate-700 bg-[#060911] hover:border-blue-500/45 text-slate-200 hover:text-white transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5 text-[#60A5FA]" />
+                  Export CSV
+                </button>
+              </div>
+            </div>
+
+            {selectedIds.length > 0 && (
+              <div className="pt-3 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-3">
+                <span className="text-xs font-semibold text-[#60A5FA] tabular-nums">
+                  {selectedIds.length} {selectedIds.length === 1 ? 'card' : 'cards'} selected
+                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onOpenPrintStudio(selectedIds)}
+                    disabled={Boolean(bulkBusy)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                    Print Selected ({selectedIds.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleBulkPause()}
+                    disabled={Boolean(bulkBusy)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-amber-500/35 bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
+                  >
+                    <Pause className="w-3.5 h-3.5" />
+                    {bulkBusy === 'pause' ? 'Pausing...' : 'Bulk Pause'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleBulkExtend()}
+                    disabled={Boolean(bulkBusy)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-blue-500/35 bg-[#2563EB]/15 hover:bg-[#2563EB]/25 text-[#60A5FA] transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
+                  >
+                    <Calendar className="w-3.5 h-3.5" />
+                    {bulkBusy === 'extend' ? 'Extending...' : 'Bulk Extend (+1M)'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBulkDeleteOpen(true)}
+                    disabled={Boolean(bulkBusy)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-rose-500/35 bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Bulk Delete
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedIds([])}
+                    disabled={Boolean(bulkBusy)}
+                    className="px-2.5 py-1.5 text-xs font-medium text-slate-400 hover:text-white cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
 
       {/* Live QR List / Table */}
       {isLoading && qrs.length === 0 ? (
@@ -422,7 +900,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                                 </span>
                               )}
                             </div>
-                            <div className="text-xs text-slate-400 flex items-center gap-1.5 truncate max-w-[220px]">
+                            <div className="text-xs text-slate-400 flex items-center gap-1.5 truncate max-w-[240px]">
                               <span>{qr.clientName || 'Unassigned'}</span>
                               {qr.batchName && (
                                 <>
@@ -431,6 +909,26 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                                 </>
                               )}
                             </div>
+                            {!qr.isClaimed && qr.clientSignIn?.status === 'PENDING_ACTIVATION' && (
+                              <div className="text-[11px] font-medium text-amber-300 mt-0.5">
+                                Sign-In Done - Activation Pending
+                              </div>
+                            )}
+                            {qr.clientSignIn && (qr.clientSignIn.whatsapp || qr.clientSignIn.email) && (
+                              <div className="text-[11px] text-slate-400 mt-0.5 truncate max-w-[250px] font-mono">
+                                {[qr.clientSignIn.whatsapp, qr.clientSignIn.email]
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                              </div>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setPinResetTarget(qr)}
+                              className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-[#60A5FA] hover:text-white cursor-pointer"
+                            >
+                              <KeyRound className="w-3 h-3" />
+                              {qr.clientSignIn?.pinHash ? 'Reset 4-Digit PIN' : 'Set 4-Digit PIN'}
+                            </button>
                           </div>
                         </div>
                       </td>
@@ -466,38 +964,95 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       </td>
 
                       <td className="py-3.5 px-4">
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => onToggleStatus(qr.id)}
-                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium border transition-colors cursor-pointer ${
-                              qr.status === 'ACTIVE'
-                                ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-400 hover:bg-emerald-500/25'
-                                : 'bg-amber-500/15 border-amber-500/30 text-amber-400 hover:bg-amber-500/25'
-                            }`}
-                            title="Click to toggle Active / Paused"
-                          >
-                            {qr.status === 'ACTIVE' ? (
-                              <>
-                                <Play className="w-3 h-3 fill-emerald-400 text-emerald-400" />
-                                Active
-                              </>
-                            ) : (
-                              <>
-                                <Pause className="w-3 h-3 fill-amber-400 text-amber-400" />
-                                Paused
-                              </>
-                            )}
-                          </button>
-
-                          {!qr.assigned && (
+                        <div className="space-y-1.5">
+                          <div className="flex items-center gap-2 flex-wrap">
                             <button
                               type="button"
-                              onClick={() => setAssignTarget(qr)}
-                              className="px-2 py-1 rounded-full text-[11px] font-medium bg-slate-800 border border-slate-700 text-slate-300 hover:border-blue-500/40 hover:text-[#60A5FA] cursor-pointer"
+                              onClick={() => onToggleStatus(qr.id)}
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium border transition-colors cursor-pointer ${
+                                getSubscriptionDisplayStatus(qr) === 'Active'
+                                  ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-400 hover:bg-emerald-500/25'
+                                  : getSubscriptionDisplayStatus(qr) === 'Expired'
+                                    ? 'bg-rose-500/15 border-rose-500/35 text-rose-300 hover:bg-rose-500/25'
+                                    : 'bg-amber-500/15 border-amber-500/30 text-amber-400 hover:bg-amber-500/25'
+                              }`}
+                              title="Click to toggle Active / Paused"
                             >
-                              Assign
+                              {getSubscriptionDisplayStatus(qr) === 'Active' ? (
+                                <>
+                                  <Play className="w-3 h-3 fill-emerald-400 text-emerald-400" />
+                                  Active
+                                </>
+                              ) : getSubscriptionDisplayStatus(qr) === 'Expired' ? (
+                                <>
+                                  <Pause className="w-3 h-3 text-rose-400" />
+                                  Expired
+                                </>
+                              ) : (
+                                <>
+                                  <Pause className="w-3 h-3 fill-amber-400 text-amber-400" />
+                                  Paused
+                                </>
+                              )}
                             </button>
+
+                            {!qr.assigned && (
+                              <button
+                                type="button"
+                                onClick={() => setAssignTarget(qr)}
+                                className="px-2 py-1 rounded-full text-[11px] font-medium bg-slate-800 border border-slate-700 text-slate-300 hover:border-blue-500/40 hover:text-[#60A5FA] cursor-pointer"
+                              >
+                                Assign
+                              </button>
+                            )}
+                          </div>
+
+                          {qr.cardType === 'SUBSCRIPTION' && (
+                            <div className="space-y-1">
+                              <div className="text-[11px] text-slate-400 tabular-nums">
+                                {qr.expiresAt
+                                  ? `Expires ${formatExpiryDate(qr.expiresAt)}`
+                                  : 'Subscription (6m on claim)'}
+                              </div>
+                              {isSubscriptionExpiringSoon(qr) && (
+                                <div className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-300 tabular-nums">
+                                  <Clock className="w-3 h-3" />
+                                  Expiring Soon
+                                  {getDaysUntilExpiry(qr) !== null
+                                    ? ` · ${getDaysUntilExpiry(qr)}d left`
+                                    : ''}
+                                </div>
+                              )}
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={extendingId === qr.id}
+                                  onClick={() => void handleQuickPlusOneMonth(qr.id)}
+                                  className="px-2 py-0.5 text-[11px] font-semibold rounded border border-blue-500/35 bg-[#2563EB]/15 hover:bg-[#2563EB]/25 text-[#60A5FA] cursor-pointer whitespace-nowrap disabled:opacity-50"
+                                >
+                                  {extendingId === qr.id ? 'Saving...' : '+1 Month'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setValidityTarget(qr)}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded border border-slate-700 hover:border-blue-500/40 text-slate-300 hover:text-white cursor-pointer whitespace-nowrap"
+                                >
+                                  <Calendar className="w-3 h-3" />
+                                  Custom Validity
+                                </button>
+                                {getSubscriptionDisplayStatus(qr) === 'Expired' && (
+                                  <button
+                                    type="button"
+                                    disabled={sendingAlertId === qr.id}
+                                    onClick={() => void handleSendExpiryAlert(qr)}
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold rounded border border-rose-500/40 bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 cursor-pointer whitespace-nowrap disabled:opacity-50"
+                                  >
+                                    <Send className="w-3 h-3" />
+                                    {sendingAlertId === qr.id ? 'Sending...' : 'Send Alert'}
+                                  </button>
+                                )}
+                              </div>
+                            </div>
                           )}
                         </div>
                       </td>
@@ -658,6 +1213,67 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   </div>
 
                   <div className="text-xs text-slate-400 truncate">{getTargetSummary(qr)}</div>
+                  {!qr.isClaimed && qr.clientSignIn?.status === 'PENDING_ACTIVATION' && (
+                    <div className="text-[11px] font-medium text-amber-300">
+                      Sign-In Done - Activation Pending
+                    </div>
+                  )}
+                  {qr.clientSignIn && (qr.clientSignIn.whatsapp || qr.clientSignIn.email) && (
+                    <div className="text-[11px] text-slate-400 font-mono truncate">
+                      {[qr.clientSignIn.whatsapp, qr.clientSignIn.email].filter(Boolean).join(' · ')}
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setPinResetTarget(qr)}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-[#60A5FA] hover:text-white cursor-pointer"
+                  >
+                    <KeyRound className="w-3 h-3" />
+                    {qr.clientSignIn?.pinHash ? 'Reset 4-Digit PIN' : 'Set 4-Digit PIN'}
+                  </button>
+                  {qr.cardType === 'SUBSCRIPTION' && (
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      <span className="text-slate-400 tabular-nums">
+                        {qr.expiresAt
+                          ? `Expires ${formatExpiryDate(qr.expiresAt)}`
+                          : 'Subscription (6m on claim)'}
+                      </span>
+                      {isSubscriptionExpiringSoon(qr) && (
+                        <span className="inline-flex items-center gap-1 font-semibold text-amber-300 tabular-nums">
+                          <Clock className="w-3 h-3" />
+                          Expiring Soon
+                          {getDaysUntilExpiry(qr) !== null
+                            ? ` · ${getDaysUntilExpiry(qr)}d`
+                            : ''}
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        disabled={extendingId === qr.id}
+                        onClick={() => void handleQuickPlusOneMonth(qr.id)}
+                        className="px-2 py-0.5 font-semibold rounded border border-blue-500/35 bg-[#2563EB]/15 text-[#60A5FA] cursor-pointer"
+                      >
+                        +1 Month
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setValidityTarget(qr)}
+                        className="px-2 py-0.5 font-medium rounded border border-slate-700 text-slate-300 cursor-pointer"
+                      >
+                        Custom Validity
+                      </button>
+                      {getSubscriptionDisplayStatus(qr) === 'Expired' && (
+                        <button
+                          type="button"
+                          disabled={sendingAlertId === qr.id}
+                          onClick={() => void handleSendExpiryAlert(qr)}
+                          className="px-2 py-0.5 font-semibold rounded border border-rose-500/40 bg-rose-500/15 text-rose-300 cursor-pointer"
+                        >
+                          Send Alert
+                        </button>
+                      )}
+                    </div>
+                  )}
 
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                     <div className="flex items-center gap-1.5">
@@ -665,12 +1281,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         type="button"
                         onClick={() => onToggleStatus(qr.id)}
                         className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium border cursor-pointer ${
-                          qr.status === 'ACTIVE'
+                          getSubscriptionDisplayStatus(qr) === 'Active'
                             ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-400'
-                            : 'bg-amber-500/15 border-amber-500/30 text-amber-400'
+                            : getSubscriptionDisplayStatus(qr) === 'Expired'
+                              ? 'bg-rose-500/15 border-rose-500/35 text-rose-300'
+                              : 'bg-amber-500/15 border-amber-500/30 text-amber-400'
                         }`}
                       >
-                        {qr.status === 'ACTIVE' ? 'Active' : 'Paused'}
+                        {getSubscriptionDisplayStatus(qr)}
                       </button>
                       {qr.priorityTier === 'FLAGSHIP' && (
                         <span className="px-1.5 py-0.5 rounded bg-[#2563EB]/20 border border-blue-500/40 text-[10px] font-semibold text-[#60A5FA]">
@@ -782,6 +1400,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
         </div>
       )}
+        </>
+      )}
 
       <QuickAssignModal
         qr={assignTarget}
@@ -790,6 +1410,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         onAssign={onQuickAssignQR}
         onOpenFullStudio={onEditQR}
         onOpenSettings={onOpenSettings}
+      />
+
+      <CustomValidityModal
+        qr={validityTarget}
+        onClose={() => setValidityTarget(null)}
+        onSaveValidity={onExtendValidity}
       />
 
       <ConfirmModal
@@ -809,6 +1435,29 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             setSelectedIds((prev) => prev.filter((id) => id !== deleteTarget.id));
             setDeleteTarget(null);
           }
+        }}
+      />
+
+      <ConfirmModal
+        open={bulkDeleteOpen}
+        title={`Delete ${selectedIds.length} Selected QR Cards?`}
+        description={`This will permanently remove ${selectedIds.length} selected QR ${
+          selectedIds.length === 1 ? 'card' : 'cards'
+        } and their scan history from Supabase.`}
+        confirmLabel={bulkBusy === 'delete' ? 'Deleting...' : 'Delete Selected'}
+        destructive
+        onCancel={() => setBulkDeleteOpen(false)}
+        onConfirm={() => void handleConfirmBulkDelete()}
+      />
+
+      <AdminResetPinModal
+        qr={pinResetTarget}
+        onClose={() => setPinResetTarget(null)}
+        onSavePin={async (qrId, newPin) => {
+          await onResetClientPin(qrId, newPin);
+          setActionBanner({
+            message: `Saved new 4-digit PIN for ${pinResetTarget?.slug || 'client'} in Supabase.`,
+          });
         }}
       />
     </div>
