@@ -1,8 +1,8 @@
 import React from 'react';
 import { AlertTriangle, Globe } from 'lucide-react';
-import { qrService } from '../services/qrService';
-import { AppSettings } from '../types/qr';
-import { analyzePublicBaseDomain } from '../utils/validation';
+import { qrService } from './qrService';
+import { AppSettings } from './types/qr';
+import { analyzePublicBaseDomain } from './validation';
 
 interface PublicDomainWarningBannerProps {
   settings?: AppSettings;
