@@ -8,9 +8,9 @@ import {
   Printer,
   Search,
 } from 'lucide-react';
-import { isQrUnclaimedOrUnassigned, qrService } from '../services/qrService';
-import { AppSettings, DynamicQR, QRMode } from '../types/qr';
-import { downloadSlugReferencePdf } from '../utils/slugSheetPdf';
+import { isQrUnclaimedOrUnassigned, qrService } from './qrService';
+import { AppSettings, DynamicQR, QRMode } from './types/qr';
+import { downloadSlugReferencePdf } from './slugSheetPdf';
 
 interface SlugReferenceSheetProps {
   qrs: DynamicQR[];
