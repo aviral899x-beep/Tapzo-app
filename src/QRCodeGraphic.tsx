@@ -1,13 +1,13 @@
 import React, { useId, useMemo } from 'react';
 import QRCode from 'qrcode';
-import { QRCustomization } from '../types/qr';
+import { QRCustomization } from './types/qr';
 import {
   buildFinderEyePath,
   buildModulePath,
   computeQRFooterLayout,
   isInFinderEye,
   resolveQRStyle,
-} from '../utils/qrExport';
+} from './qrExport';
 
 interface QRCodeGraphicProps {
   value: string;
