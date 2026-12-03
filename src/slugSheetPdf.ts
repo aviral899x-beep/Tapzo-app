@@ -1,7 +1,7 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { isQrUnclaimedOrUnassigned, qrService } from '../services/qrService';
-import { AppSettings, DynamicQR, QRMode } from '../types/qr';
+import { isQrUnclaimedOrUnassigned, qrService } from './qrService';
+import { AppSettings, DynamicQR, QRMode } from './types/qr';
 
 const MODE_LABELS: Record<QRMode, string> = {
   SMART_PROFILE: 'Smart Profile',
