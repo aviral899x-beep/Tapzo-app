@@ -21,7 +21,7 @@ import {
   X,
   Youtube,
 } from 'lucide-react';
-import { DynamicQR, PublicClaimPayload } from '../types/qr';
+import { DynamicQR, PublicClaimPayload } from './types/qr';
 import {
   formatWebUrlInput,
   isSafeImageSrc,
@@ -30,7 +30,7 @@ import {
   isValidUpiId,
   normalizePhoneNumber,
   validateUrl,
-} from '../utils/validation';
+} from './validation';
 
 interface PublicCardEditFormProps {
   qr: DynamicQR;
