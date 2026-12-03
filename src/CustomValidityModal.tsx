@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Calendar, Loader2, X } from 'lucide-react';
-import { DynamicQR, RenewalPlanKey } from '../types/qr';
-import { formatExpiryDate, getQrCardDisplayName, RENEWAL_PLANS } from '../utils/subscription';
+import { DynamicQR, RenewalPlanKey } from './types/qr';
+import { formatExpiryDate, getQrCardDisplayName, RENEWAL_PLANS } from './subscription';
 
 interface CustomValidityModalProps {
   qr: DynamicQR | null;
