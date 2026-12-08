@@ -1,7 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import { Edit3, ExternalLink, KeyRound, RefreshCw, Smartphone, X } from 'lucide-react';
-import { isQrUnclaimedOrUnassigned } from './qrService';
-import { DynamicQR } from './types/qr';
+import { isQrUnclaimedOrUnassigned } from '../services/qrService';
+import { DynamicQR } from '../types/qr';
 import { SmartCardRenderer } from './SmartCardRenderer';
 
 interface PhoneSimulatorModalProps {

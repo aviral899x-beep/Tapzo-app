@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   BarChart3,
   Bell,
+  Briefcase,
   CreditCard,
   Layers,
   LayoutGrid,
@@ -17,9 +18,10 @@ import {
   Smartphone,
   X,
 } from 'lucide-react';
-import { PhoneSimulatorModal } from './PhoneSimulatorModal';
-import { DEFAULT_CUSTOMIZATION, qrService } from './qrService';
-import { checkSupabaseConnection, SupabaseHealthStatus } from './supabaseClient';
+import { PhoneSimulatorModal } from './components/PhoneSimulatorModal';
+import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
+import { DEFAULT_CUSTOMIZATION, qrService } from './services/qrService';
+import { checkSupabaseConnection, SupabaseHealthStatus } from './services/supabaseClient';
 import {
   AlertEventLog,
   AppRoute,
@@ -38,17 +40,18 @@ import {
 import {
   DEFAULT_CARD_PLACEMENT,
   TemplateImageInfo,
-} from './cardTemplateRenderer';
-import { buildAlertMailtoHref, getTierLabel } from './notifications';
-import { AnalyticsView } from './AnalyticsView';
-import { BulkBatchView } from './BulkBatchView';
-import { CardStudioView } from './CardStudioView';
-import { DashboardView } from './DashboardView';
-import { MyCardsView } from './MyCardsView';
-import { PrintStudioView } from './PrintStudioView';
-import { PublicScanView } from './PublicScanView';
-import { QRStudioView } from './QRStudioView';
-import { SettingsView } from './SettingsView';
+} from './utils/cardTemplateRenderer';
+import { buildAlertMailtoHref, getTierLabel } from './utils/notifications';
+import { AnalyticsView } from './views/AnalyticsView';
+import { BulkBatchView } from './views/BulkBatchView';
+import { BusinessCardStudioView } from './views/BusinessCardStudioView';
+import { CardStudioView } from './views/CardStudioView';
+import { DashboardView } from './views/DashboardView';
+import { MyCardsView } from './views/MyCardsView';
+import { PrintStudioView } from './views/PrintStudioView';
+import { PublicScanView } from './views/PublicScanView';
+import { QRStudioView } from './views/QRStudioView';
+import { SettingsView } from './views/SettingsView';
 
 function parseRouteFromLocation(): AppRoute {
   const path = window.location.pathname;
@@ -732,6 +735,12 @@ export default function App() {
       onClick: () => navigate({ view: 'card-studio' }),
     },
     {
+      id: 'business-cards',
+      label: 'Business Cards',
+      icon: Briefcase,
+      onClick: () => navigate({ view: 'business-cards' }),
+    },
+    {
       id: 'analytics',
       label: 'Scan Analytics',
       icon: BarChart3,
@@ -759,6 +768,8 @@ export default function App() {
         return 'Print Studio / CR80 & A4 Card Sheets';
       case 'card-studio':
         return 'Card Studio / Custom Template Deck';
+      case 'business-cards':
+        return 'Business Card Studio / Visiting & PVC Cards';
       case 'analytics':
         return 'Analytics / Scan Performance & Logs';
       case 'settings':
@@ -947,6 +958,8 @@ export default function App() {
               </span>
             </button>
 
+            <PWAInstallButton />
+
             <button
               type="button"
               onClick={() => navigate({ view: 'studio' })}
@@ -1059,6 +1072,15 @@ export default function App() {
                 setCardStudioBatchName(name);
               }}
               onGenerateCardBatch={handleGenerateCardBatch}
+            />
+          )}
+
+          {route.view === 'business-cards' && (
+            <BusinessCardStudioView
+              qrs={qrs}
+              settings={settings}
+              onGenerateBulkBatch={handleGenerateBatch}
+              onUpdateNote={handleUpdateQrNote}
             />
           )}
 
@@ -1222,6 +1244,8 @@ export default function App() {
           navigate({ view: 'public-scan', slug });
         }}
       />
+
+      <OfflineIndicator />
     </div>
   );
 }

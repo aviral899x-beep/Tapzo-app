@@ -25,8 +25,8 @@ import {
   Wallet,
   Youtube,
 } from 'lucide-react';
-import { isQrUnclaimedOrUnassigned } from './qrService';
-import { CardTheme, DynamicQR } from './types/qr';
+import { isQrUnclaimedOrUnassigned } from '../services/qrService';
+import { CardTheme, DynamicQR } from '../types/qr';
 import {
   buildMailtoUrl,
   buildTelUrl,
@@ -35,7 +35,7 @@ import {
   downloadVCard,
   isSafeImageSrc,
   validateUrl,
-} from './validation';
+} from '../utils/validation';
 
 interface SmartCardRendererProps {
   qr: DynamicQR | null | undefined;

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { AlertCircle, Dices, KeyRound, Loader2, ShieldCheck, X } from 'lucide-react';
-import { DynamicQR } from './types/qr';
-import { generateRandomFourDigitPin, isValidFourDigitPin } from './pinAuth';
+import { DynamicQR } from '../types/qr';
+import { generateRandomFourDigitPin, isValidFourDigitPin } from '../utils/pinAuth';
 
 interface AdminResetPinModalProps {
   qr: DynamicQR | null;

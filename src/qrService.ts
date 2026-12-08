@@ -27,14 +27,14 @@ import {
   UpiData,
   WhatsAppApiSettings,
   WhatsAppData,
-} from './types/qr';
-import { dispatchBrowserPushNotification, getTierLabel } from './notifications';
+} from '../types/qr';
+import { dispatchBrowserPushNotification, getTierLabel } from '../utils/notifications';
 import {
   generatePinSalt,
   hashFourDigitPin,
   isValidFourDigitPin,
   verifyFourDigitPin,
-} from './pinAuth';
+} from '../utils/pinAuth';
 import {
   addDaysIso,
   addMonthsIso,
@@ -51,7 +51,7 @@ import {
   normalizeRenewalPricing,
   normalizeUtrNumber,
   renderExpiryAlertMessage,
-} from './subscription';
+} from '../utils/subscription';
 import {
   buildUpiUrl,
   buildWhatsAppUrl,
@@ -64,7 +64,7 @@ import {
   validateAnySafeProtocolUrl,
   validateCustomBaseDomain,
   validateUrl,
-} from './validation';
+} from '../utils/validation';
 import { supabase } from './supabaseClient';
 
 const LOCAL_PREF_KEYS = {
@@ -2945,7 +2945,8 @@ export const qrService = {
 
       if (mode === 'replace' && parsed.settings) {
         const check = validateCustomBaseDomain(parsed.settings.customBaseDomain || '');
-        this.saveSettings({
+        await this.saveSettingsAsync({
+          ...parsed.settings,
           customBaseDomain: check.valid ? check.normalized : '',
           organizationName: parsed.settings.organizationName || 'TAPZO',
           notifications: normalizeNotificationSettings(parsed.settings.notifications),

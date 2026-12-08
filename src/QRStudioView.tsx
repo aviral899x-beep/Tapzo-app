@@ -15,10 +15,10 @@ import {
   UserCheck,
   Wallet,
 } from 'lucide-react';
-import { InteractiveQRPreview } from './InteractiveQRPreview';
-import { PublicDomainWarningBanner } from './PublicDomainWarningBanner';
-import { SlugReferenceSheet } from './SlugReferenceSheet';
-import { SmartCardRenderer } from './SmartCardRenderer';
+import { InteractiveQRPreview } from '../components/InteractiveQRPreview';
+import { PublicDomainWarningBanner } from '../components/PublicDomainWarningBanner';
+import { SlugReferenceSheet } from '../components/SlugReferenceSheet';
+import { SmartCardRenderer } from '../components/SmartCardRenderer';
 import {
   createEmptyProfile,
   DEFAULT_AVATARS,
@@ -26,7 +26,7 @@ import {
   generateUniqueSlug,
   normalizeCustomization,
   qrService,
-} from './qrService';
+} from '../services/qrService';
 import {
   AppSettings,
   CardBillingType,
@@ -40,8 +40,8 @@ import {
   SmartProfileData,
   UpiData,
   WhatsAppData,
-} from './types/qr';
-import { formatExpiryDate } from './subscription';
+} from '../types/qr';
+import { formatExpiryDate } from '../utils/subscription';
 import {
   buildUpiUrl,
   buildWhatsAppUrl,
@@ -50,7 +50,7 @@ import {
   isValidUpiId,
   normalizePhoneNumber,
   validateUrl,
-} from './validation';
+} from '../utils/validation';
 
 interface QRStudioViewProps {
   existingQr?: DynamicQR;

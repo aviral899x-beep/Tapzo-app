@@ -350,12 +350,77 @@ export interface SavedCardTemplate {
   updatedAt: string;
 }
 
+export type BusinessCardShape = 'standard' | 'square';
+
+export type BusinessCardSide = 'front' | 'back';
+
+export type BuiltInBusinessCardTemplateId =
+  | 'minimal-white'
+  | 'dark-luxury'
+  | 'doctor-clinic'
+  | 'salon-beauty'
+  | 'real-estate'
+  | 'retail-shop'
+  | 'modern-gradient'
+  | 'square-pvc';
+
+export interface BuiltInBusinessCardTemplate {
+  id: BuiltInBusinessCardTemplateId;
+  name: string;
+  niche: string;
+  description: string;
+  defaultShape: BusinessCardShape;
+  defaultAccentColor: string;
+  previewBg: string;
+  previewSecondary: string;
+  previewText: string;
+  qrFgColor: string;
+  qrBgColor: string;
+}
+
+export interface CustomBusinessCardTemplate {
+  id: string;
+  name: string;
+  shape: BusinessCardShape;
+  frontImageDataUrl: string;
+  backImageDataUrl?: string;
+  qrSide: BusinessCardSide;
+  qrXPct: number;
+  qrYPct: number;
+  qrSizePct: number;
+  qrFgColor: string;
+  qrBgColor: string;
+  includeQuietPad: boolean;
+  includeSlugLabel: boolean;
+  slugLabelColor: 'dark' | 'light';
+  showTextOverlay: boolean;
+  textXPct: number;
+  textYPct: number;
+  textColor: string;
+  textAlign: 'left' | 'center' | 'right';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BusinessCardFormData {
+  fullName: string;
+  designation: string;
+  company: string;
+  phone: string;
+  email: string;
+  website: string;
+  address: string;
+  accentColor: string;
+  logoDataUrl: string;
+}
+
 export type AppRoute =
   | { view: 'dashboard' }
   | { view: 'studio'; editId?: string }
   | { view: 'batches' }
   | { view: 'print-studio'; initialQrIds?: string[]; initialBatchId?: string }
   | { view: 'card-studio' }
+  | { view: 'business-cards' }
   | { view: 'analytics'; filterQrId?: string }
   | { view: 'settings' }
   | { view: 'public-scan'; slug: string }

@@ -27,12 +27,12 @@ import {
   Trash2,
   UserCheck,
 } from 'lucide-react';
-import { AdminResetPinModal } from './AdminResetPinModal';
-import { ConfirmModal } from './ConfirmModal';
-import { CustomValidityModal } from './CustomValidityModal';
-import { QRCodeGraphic } from './QRCodeGraphic';
-import { QuickAssignModal } from './QuickAssignModal';
-import { qrService } from './qrService';
+import { AdminResetPinModal } from '../components/AdminResetPinModal';
+import { ConfirmModal } from '../components/ConfirmModal';
+import { CustomValidityModal } from '../components/CustomValidityModal';
+import { QRCodeGraphic } from '../components/QRCodeGraphic';
+import { QuickAssignModal } from '../components/QuickAssignModal';
+import { qrService } from '../services/qrService';
 import {
   AppSettings,
   DynamicQR,
@@ -41,8 +41,8 @@ import {
   RenewalNotification,
   RenewalPlanKey,
   ScanLog,
-} from './types/qr';
-import { downloadQRPng, downloadQRSvg } from './qrExport';
+} from '../types/qr';
+import { downloadQRPng, downloadQRSvg } from '../utils/qrExport';
 import {
   buildRenewalApprovalEmailHref,
   formatExpiryDate,
@@ -50,7 +50,7 @@ import {
   getDaysUntilExpiry,
   getSubscriptionDisplayStatus,
   isSubscriptionExpiringSoon,
-} from './subscription';
+} from '../utils/subscription';
 
 interface DashboardViewProps {
   qrs: DynamicQR[];

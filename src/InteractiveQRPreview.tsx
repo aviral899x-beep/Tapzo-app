@@ -25,14 +25,14 @@ import {
   QREyeShape,
   QRGradientType,
   QRModuleShape,
-} from './types/qr';
-import { serializeQrStyleJson } from './qrService';
-import { downloadQRPng, downloadQRSvg, resolveQRStyle } from './qrExport';
+} from '../types/qr';
+import { serializeQrStyleJson } from '../services/qrService';
+import { downloadQRPng, downloadQRSvg, resolveQRStyle } from '../utils/qrExport';
 import {
   getBackdropAdjustedContrast,
   getHexContrastRatio,
   isSafeImageSrc,
-} from './validation';
+} from '../utils/validation';
 import { QRCodeGraphic } from './QRCodeGraphic';
 
 interface InteractiveQRPreviewProps {

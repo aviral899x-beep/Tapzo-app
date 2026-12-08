@@ -23,13 +23,13 @@ import {
   Upload,
   UserCog,
 } from 'lucide-react';
-import { ConfirmModal } from './ConfirmModal';
+import { ConfirmModal } from '../components/ConfirmModal';
 import {
   DEFAULT_NOTIFICATION_SETTINGS,
   normalizeNotificationSettings,
   qrService,
-} from './qrService';
-import { SUPABASE_URL, SupabaseHealthStatus } from './supabaseClient';
+} from '../services/qrService';
+import { SUPABASE_URL, SupabaseHealthStatus } from '../services/supabaseClient';
 import {
   AdminProfileSettings,
   AlertEventLog,
@@ -39,18 +39,18 @@ import {
   PaymentGatewaySettings,
   RenewalPricing,
   WhatsAppApiSettings,
-} from './types/qr';
+} from '../types/qr';
 import {
   BrowserPushPermission,
   getBrowserPushPermission,
   requestBrowserPushPermission,
-} from './notifications';
+} from '../utils/notifications';
 import {
   DEFAULT_EXPIRY_ALERT_TEMPLATE,
   DEFAULT_RENEWAL_PRICING,
   normalizeRenewalPricing,
   RENEWAL_PLANS,
-} from './subscription';
+} from '../utils/subscription';
 import {
   isValidEmail,
   isValidPhone,
@@ -58,7 +58,7 @@ import {
   normalizePhoneNumber,
   validateCustomBaseDomain,
   validateUrl,
-} from './validation';
+} from '../utils/validation';
 
 interface SettingsViewProps {
   settings: AppSettings;

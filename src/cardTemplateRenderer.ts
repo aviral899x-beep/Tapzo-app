@@ -1,6 +1,6 @@
 import { jsPDF } from 'jspdf';
 import QRCode from 'qrcode';
-import { CardTemplatePlacement } from './types/qr';
+import { CardTemplatePlacement } from '../types/qr';
 
 export interface TemplateImageInfo {
   dataUrl: string;

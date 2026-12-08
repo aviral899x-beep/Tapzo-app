@@ -1,4 +1,4 @@
-import { SmartProfileData } from './types/qr';
+import { SmartProfileData } from '../types/qr';
 
 const SAFE_LINK_PROTOCOLS = ['https:', 'http:', 'upi:', 'tel:', 'mailto:'] as const;
 const WEB_PROTOCOLS = ['https:', 'http:'] as const;

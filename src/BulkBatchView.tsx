@@ -10,10 +10,10 @@ import {
   Trash2,
   UserCheck,
 } from 'lucide-react';
-import { ConfirmModal } from './ConfirmModal';
-import { QRCodeGraphic } from './QRCodeGraphic';
-import { QuickAssignModal } from './QuickAssignModal';
-import { DEFAULT_CUSTOMIZATION, qrService } from './qrService';
+import { ConfirmModal } from '../components/ConfirmModal';
+import { QRCodeGraphic } from '../components/QRCodeGraphic';
+import { QuickAssignModal } from '../components/QuickAssignModal';
+import { DEFAULT_CUSTOMIZATION, qrService } from '../services/qrService';
 import {
   AppSettings,
   CardBillingType,
@@ -24,8 +24,8 @@ import {
   QREyeShape,
   QRMode,
   QRModuleShape,
-} from './types/qr';
-import { downloadQRSvg } from './qrExport';
+} from '../types/qr';
+import { downloadQRSvg } from '../utils/qrExport';
 
 interface BulkBatchViewProps {
   batches: QRBatch[];

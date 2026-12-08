@@ -19,16 +19,16 @@ import {
   QrCode,
   ShieldCheck,
 } from 'lucide-react';
-import { ForgotPinPanel } from './ForgotPinPanel';
-import { PublicCardEditForm } from './PublicCardEditForm';
-import { isQrUnclaimedOrUnassigned, qrService } from './qrService';
+import { ForgotPinPanel } from '../components/ForgotPinPanel';
+import { PublicCardEditForm } from '../components/PublicCardEditForm';
+import { isQrUnclaimedOrUnassigned, qrService } from '../services/qrService';
 import {
   DynamicQR,
   PublicClaimPayload,
   QRMode,
   SavedClientRecord,
-} from './types/qr';
-import { isValidFourDigitPin } from './pinAuth';
+} from '../types/qr';
+import { isValidFourDigitPin } from '../utils/pinAuth';
 import {
   formatExpiryDate,
   getDaysUntilExpiry,
@@ -36,8 +36,8 @@ import {
   getSubscriptionDisplayStatus,
   isSubscriptionExpired,
   isSubscriptionExpiringSoon,
-} from './subscription';
-import { isValidEmail, isValidPhone, normalizePhoneNumber } from './validation';
+} from '../utils/subscription';
+import { isValidEmail, isValidPhone, normalizePhoneNumber } from '../utils/validation';
 
 interface MyCardsViewProps {
   onOpenCard?: (slug: string) => void;

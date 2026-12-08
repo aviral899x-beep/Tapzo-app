@@ -10,7 +10,7 @@ import {
   QREyeShape,
   QRGradientType,
   QRModuleShape,
-} from './types/qr';
+} from '../types/qr';
 import { isSafeImageSrc } from './validation';
 
 export interface ResolvedQRStyle {
