@@ -15,7 +15,7 @@ import {
   DEFAULT_NOTIFICATION_SETTINGS,
   normalizeNotificationSettings,
   qrService,
-} from '../services/qrService';
+} from './qrService';
 import {
   AlertEventLog,
   AppSettings,
@@ -23,12 +23,12 @@ import {
   NotificationSettings,
   QRMode,
   ScanLog,
-} from '../types/qr';
+} from './types/qr';
 import {
   buildAlertMailtoHref,
   getTierLabel,
   requestBrowserPushPermission,
-} from '../utils/notifications';
+} from './notifications';
 
 interface AnalyticsViewProps {
   qrs: DynamicQR[];
