@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { AlertCircle, KeyRound, Mail, MessageCircle, X } from 'lucide-react';
-import { qrService } from '../services/qrService';
-import { buildPinResetWhatsAppUrl } from '../utils/pinAuth';
-import { isValidEmail, isValidPhone, normalizePhoneNumber } from '../utils/validation';
+import { qrService } from './qrService';
+import { buildPinResetWhatsAppUrl } from './pinAuth';
+import { isValidEmail, isValidPhone, normalizePhoneNumber } from './validation';
 
 interface ForgotPinPanelProps {
   slug?: string;
