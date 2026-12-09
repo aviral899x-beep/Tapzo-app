@@ -19,9 +19,9 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { CustomBusinessTemplateModal } from '../components/CustomBusinessTemplateModal';
-import { SlugReferenceSheet } from '../components/SlugReferenceSheet';
-import { DEFAULT_CUSTOMIZATION, isQrUnclaimedOrUnassigned, qrService } from '../services/qrService';
+import { CustomBusinessTemplateModal } from './CustomBusinessTemplateModal';
+import { SlugReferenceSheet } from './SlugReferenceSheet';
+import { DEFAULT_CUSTOMIZATION, isQrUnclaimedOrUnassigned, qrService } from './qrService';
 import {
   AppSettings,
   BuiltInBusinessCardTemplate,
@@ -35,7 +35,7 @@ import {
   QRBatch,
   QRCustomization,
   QRMode,
-} from '../types/qr';
+} from './types/qr';
 import {
   BUILTIN_BUSINESS_CARD_TEMPLATES,
   dataUrlToUint8Array,
@@ -43,16 +43,16 @@ import {
   exportBulkBusinessCardsPdf,
   exportSingleBusinessCardPdf,
   renderBusinessCardToDataUrl,
-} from '../utils/businessCardTemplates';
+} from './businessCardTemplates';
 import {
   deleteCustomBusinessCardTemplate,
   listCustomBusinessCardTemplates,
   readAndOptimizeCardImage,
   saveCustomBusinessCardTemplate,
-} from '../utils/businessCardTemplateStorage';
-import { downloadSlugReferencePdf } from '../utils/slugSheetPdf';
-import { formatWebUrlInput, validateUrl } from '../utils/validation';
-import { createZipBlob, triggerBlobDownload } from '../utils/zipExport';
+} from './businessCardTemplateStorage';
+import { downloadSlugReferencePdf } from './slugSheetPdf';
+import { formatWebUrlInput, validateUrl } from './validation';
+import { createZipBlob, triggerBlobDownload } from './zipExport';
 
 interface BusinessCardStudioViewProps {
   qrs: DynamicQR[];
