@@ -16,14 +16,14 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { generateId, qrService } from '../services/qrService';
+import { generateId, qrService } from './qrService';
 import {
   AppSettings,
   CardTemplatePlacement,
   DynamicQR,
   QRMode,
   SavedCardTemplate,
-} from '../types/qr';
+} from './types/qr';
 import {
   DEFAULT_CARD_PLACEMENT,
   detectQrPlaceholderZone,
@@ -34,12 +34,12 @@ import {
   renderCardToCanvas,
   RenderedCardAsset,
   TemplateImageInfo,
-} from '../utils/cardTemplateRenderer';
+} from './cardTemplateRenderer';
 import {
   deleteCardTemplateRecord,
   listSavedCardTemplates,
   saveCardTemplateRecord,
-} from '../utils/cardTemplateStorage';
+} from './cardTemplateStorage';
 
 interface CardStudioViewProps {
   qrs: DynamicQR[];
