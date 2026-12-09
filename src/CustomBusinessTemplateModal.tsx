@@ -16,12 +16,12 @@ import {
   BusinessCardShape,
   BusinessCardSide,
   CustomBusinessCardTemplate,
-} from '../types/qr';
+} from './types/qr';
 import {
   DEFAULT_BUSINESS_CARD_FORM,
   renderBusinessCardToDataUrl,
-} from '../utils/businessCardTemplates';
-import { readAndOptimizeCardImage } from '../utils/businessCardTemplateStorage';
+} from './businessCardTemplates';
+import { readAndOptimizeCardImage } from './businessCardTemplateStorage';
 
 interface CustomBusinessTemplateModalProps {
   initialTemplate?: CustomBusinessCardTemplate | null;
