@@ -40,11 +40,11 @@ import {
   X,
   Youtube,
 } from 'lucide-react';
-import { ForgotPinPanel } from '../components/ForgotPinPanel';
-import { PublicCardEditForm } from '../components/PublicCardEditForm';
-import { SmartCardRenderer } from '../components/SmartCardRenderer';
-import { SmartThemeCustomizer } from '../components/SmartThemeCustomizer';
-import { isQrUnclaimedOrUnassigned, qrService } from '../services/qrService';
+import { ForgotPinPanel } from './ForgotPinPanel';
+import { PublicCardEditForm } from './PublicCardEditForm';
+import { SmartCardRenderer } from './SmartCardRenderer';
+import { SmartThemeCustomizer } from './SmartThemeCustomizer';
+import { isQrUnclaimedOrUnassigned, qrService } from './qrService';
 import {
   CardTheme,
   DynamicQR,
@@ -54,8 +54,8 @@ import {
   RenewalPlanKey,
   SmartProfileNicheHighlights,
   SmartProfileThemeConfig,
-} from '../types/qr';
-import { isValidFourDigitPin } from '../utils/pinAuth';
+} from './types/qr';
+import { isValidFourDigitPin } from './pinAuth';
 import {
   DEFAULT_RENEWAL_PRICING,
   formatExpiryDate,
@@ -67,7 +67,7 @@ import {
   normalizeUtrNumber,
   RENEWAL_PLANS,
   UTR_PAYMENT_INSTRUCTION,
-} from '../utils/subscription';
+} from './subscription';
 import {
   buildUpiUrl,
   buildWhatsAppUrl,
@@ -78,7 +78,7 @@ import {
   isValidUpiId,
   normalizePhoneNumber,
   validateUrl,
-} from '../utils/validation';
+} from './validation';
 
 interface PublicScanViewProps {
   slug: string;
