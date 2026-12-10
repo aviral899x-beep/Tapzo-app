@@ -4,7 +4,49 @@ export type QRStatus = 'ACTIVE' | 'PAUSED' | 'ARCHIVED';
 
 export type QRTier = 'STANDARD' | 'HIGH_VALUE' | 'FLAGSHIP';
 
-export type CardTheme = 'obsidian' | 'indigo' | 'emerald' | 'ivory';
+export type CardTheme =
+  | 'obsidian'
+  | 'royal-blue'
+  | 'boys-clothing'
+  | 'restaurant'
+  | 'medical'
+  | 'salon'
+  | 'real-estate'
+  | 'retail'
+  | 'minimal-light'
+  | 'minimal-dark'
+  | 'custom'
+  | 'indigo'
+  | 'emerald'
+  | 'ivory';
+
+export type SmartThemeButtonStyle = 'solid' | 'outline' | 'soft';
+
+export type SmartThemeButtonRadius = 'rounded' | 'sharp' | 'pill';
+
+export type SmartThemeLayoutMood = 'sleek' | 'bold' | 'minimal';
+
+export interface SmartProfileThemeConfig {
+  presetId: CardTheme;
+  customMode?: boolean;
+  primaryAccent?: string;
+  pageBackground?: string;
+  cardSurface?: string;
+  headerStart?: string;
+  headerEnd?: string;
+  textColor?: string;
+  buttonStyle?: SmartThemeButtonStyle;
+  buttonRadius?: SmartThemeButtonRadius;
+  layoutMood?: SmartThemeLayoutMood;
+}
+
+export interface SmartProfileNicheHighlights {
+  tagline?: string;
+  categories?: string;
+  offerOrHighlight?: string;
+  timings?: string;
+  ctaLabel?: string;
+}
 
 export type ErrorCorrectionLevel = 'L' | 'M' | 'Q' | 'H';
 
@@ -40,6 +82,8 @@ export interface SmartProfileData {
   youtube: string;
   googleMaps: string;
   cardTheme: CardTheme;
+  smartTheme?: SmartProfileThemeConfig;
+  nicheHighlights?: SmartProfileNicheHighlights;
   saveContactVcfEnabled?: boolean;
 }
 
@@ -307,6 +351,9 @@ export type PublicClaimPayload =
         linkedin: string;
         youtube: string;
         googleMaps: string;
+        cardTheme?: CardTheme;
+        smartTheme?: SmartProfileThemeConfig;
+        nicheHighlights?: SmartProfileNicheHighlights;
       };
     }
   | {

@@ -43,13 +43,17 @@ import {
 import { ForgotPinPanel } from '../components/ForgotPinPanel';
 import { PublicCardEditForm } from '../components/PublicCardEditForm';
 import { SmartCardRenderer } from '../components/SmartCardRenderer';
+import { SmartThemeCustomizer } from '../components/SmartThemeCustomizer';
 import { isQrUnclaimedOrUnassigned, qrService } from '../services/qrService';
 import {
+  CardTheme,
   DynamicQR,
   PublicClaimPayload,
   PublicRenewalSettings,
   RenewalNotification,
   RenewalPlanKey,
+  SmartProfileNicheHighlights,
+  SmartProfileThemeConfig,
 } from '../types/qr';
 import { isValidFourDigitPin } from '../utils/pinAuth';
 import {
@@ -97,6 +101,9 @@ interface SmartProfileFormState {
   linkedin: string;
   youtube: string;
   googleMaps: string;
+  cardTheme: CardTheme;
+  smartTheme?: SmartProfileThemeConfig;
+  nicheHighlights?: SmartProfileNicheHighlights;
 }
 
 const EMPTY_SMART_PROFILE_FORM: SmartProfileFormState = {
@@ -114,6 +121,7 @@ const EMPTY_SMART_PROFILE_FORM: SmartProfileFormState = {
   linkedin: '',
   youtube: '',
   googleMaps: '',
+  cardTheme: 'obsidian',
 };
 
 function isPlaceholderTitle(title: string, slug: string): boolean {
@@ -161,6 +169,21 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
   const [claimError, setClaimError] = useState<string | null>(null);
   const [isActivating, setIsActivating] = useState(false);
   const [justActivatedNotice, setJustActivatedNotice] = useState<string | null>(null);
+  const [showActivationCardPreview, setShowActivationCardPreview] = useState(false);
+
+  const activationPreviewQr = useMemo<DynamicQR | null>(() => {
+    if (!qr || qr.mode !== 'SMART_PROFILE') return null;
+    return {
+      ...qr,
+      isClaimed: true,
+      assigned: true,
+      clientName: profileForm.fullName.trim() || qr.clientName || 'Your Name',
+      profile: {
+        ...qr.profile,
+        ...profileForm,
+      },
+    };
+  }, [qr, profileForm]);
 
   // Client Sign-In before activation (strictly stored in Supabase & hidden publicly)
   const [signInMode, setSignInMode] = useState<'new' | 'existing'>('new');
@@ -221,6 +244,9 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
       setProfileForm({
         ...EMPTY_SMART_PROFILE_FORM,
         fullName: cleanClient,
+        cardTheme: resolved.profile?.cardTheme || 'obsidian',
+        smartTheme: resolved.profile?.smartTheme,
+        nicheHighlights: resolved.profile?.nicheHighlights,
       });
     },
     [slug]
@@ -567,6 +593,9 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
             linkedin: normalizedLinkedin,
             youtube: normalizedYoutube,
             googleMaps: normalizedMaps,
+            cardTheme: profileForm.cardTheme,
+            smartTheme: profileForm.smartTheme,
+            nicheHighlights: profileForm.nicheHighlights,
           },
         };
       }
@@ -2017,6 +2046,46 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
                         <p className="mt-1 text-xs text-rose-400">{fieldErrors.googleMaps}</p>
                       )}
                     </div>
+
+                    <SmartThemeCustomizer
+                      cardTheme={profileForm.cardTheme}
+                      smartTheme={profileForm.smartTheme}
+                      nicheHighlights={profileForm.nicheHighlights}
+                      compact
+                      onChange={({ cardTheme, smartTheme, nicheHighlights }) =>
+                        setProfileForm((prev) => ({
+                          ...prev,
+                          cardTheme,
+                          smartTheme,
+                          nicheHighlights,
+                        }))
+                      }
+                    />
+
+                    {activationPreviewQr && (
+                      <div className="space-y-2.5">
+                        <button
+                          type="button"
+                          onClick={() => setShowActivationCardPreview((prev) => !prev)}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-700 hover:border-blue-500/45 bg-[#060911] text-xs font-medium text-[#60A5FA] hover:text-white cursor-pointer"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          {showActivationCardPreview
+                            ? 'Hide Live Card Preview'
+                            : 'Preview Card Appearance'}
+                        </button>
+
+                        {showActivationCardPreview && (
+                          <div className="rounded-2xl border border-slate-800 overflow-hidden max-h-[540px] overflow-y-auto">
+                            <SmartCardRenderer
+                              qr={activationPreviewQr}
+                              slug={qr.slug}
+                              isPreviewMode
+                            />
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
 

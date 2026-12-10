@@ -23,11 +23,18 @@ import {
   SavedClientRecord,
   ScanLog,
   SmartProfileData,
+  SmartProfileNicheHighlights,
+  SmartProfileThemeConfig,
   TapzoBackupPayload,
   UpiData,
   WhatsAppApiSettings,
   WhatsAppData,
 } from '../types/qr';
+import {
+  normalizeCardTheme,
+  sanitizeNicheHighlights,
+  sanitizeSmartProfileThemeConfig,
+} from '../utils/smartProfileThemes';
 import { dispatchBrowserPushNotification, getTierLabel } from '../utils/notifications';
 import {
   generatePinSalt,
@@ -556,11 +563,17 @@ function buildDbStylePayload(
 function hydrateSmartProfileRow(row?: DbSmartProfileRow | null): SmartProfileData {
   if (!row) return createEmptyProfile();
   const social = parseJsonObject(row.social_links_json) || {};
-  const cardThemeRaw = String(social.cardTheme || 'obsidian');
-  const cardTheme: CardTheme =
-    cardThemeRaw === 'indigo' || cardThemeRaw === 'emerald' || cardThemeRaw === 'ivory'
-      ? cardThemeRaw
-      : 'obsidian';
+  const cardTheme = normalizeCardTheme(String(social.cardTheme || 'obsidian'));
+  const rawSmartTheme =
+    social.smartTheme && typeof social.smartTheme === 'object'
+      ? (social.smartTheme as Partial<SmartProfileThemeConfig>)
+      : undefined;
+  const smartTheme = sanitizeSmartProfileThemeConfig(rawSmartTheme, cardTheme);
+  const rawHighlights =
+    social.nicheHighlights && typeof social.nicheHighlights === 'object'
+      ? (social.nicheHighlights as Partial<SmartProfileNicheHighlights>)
+      : undefined;
+  const nicheHighlights = sanitizeNicheHighlights(rawHighlights);
 
   return {
     fullName: row.full_name || '',
@@ -578,12 +591,18 @@ function hydrateSmartProfileRow(row?: DbSmartProfileRow | null): SmartProfileDat
     youtube: String(social.youtube || ''),
     googleMaps: String(social.googleMaps || ''),
     cardTheme,
+    ...(smartTheme ? { smartTheme } : {}),
+    ...(nicheHighlights ? { nicheHighlights } : {}),
     saveContactVcfEnabled: row.save_contact_vcf_enabled !== false,
   };
 }
 
 function buildSmartProfileDbRow(qrId: string, profile: SmartProfileData) {
   const now = new Date().toISOString();
+  const cardTheme = normalizeCardTheme(profile.smartTheme?.presetId || profile.cardTheme || 'obsidian');
+  const smartTheme = sanitizeSmartProfileThemeConfig(profile.smartTheme, cardTheme);
+  const nicheHighlights = sanitizeNicheHighlights(profile.nicheHighlights);
+
   return {
     qr_id: qrId,
     full_name: profile.fullName || '',
@@ -601,7 +620,9 @@ function buildSmartProfileDbRow(qrId: string, profile: SmartProfileData) {
       linkedin: profile.linkedin || '',
       youtube: profile.youtube || '',
       googleMaps: profile.googleMaps || '',
-      cardTheme: profile.cardTheme || 'obsidian',
+      cardTheme,
+      ...(smartTheme ? { smartTheme } : {}),
+      ...(nicheHighlights ? { nicheHighlights } : {}),
     },
     save_contact_vcf_enabled: profile.saveContactVcfEnabled !== false,
     updated_at: now,
@@ -1450,7 +1471,9 @@ export const qrService = {
       : {
           ...createEmptyProfile(),
           company: '',
-          cardTheme: input.profile.cardTheme || 'obsidian',
+          cardTheme: normalizeCardTheme(input.profile.cardTheme || 'obsidian'),
+          ...(input.profile.smartTheme ? { smartTheme: input.profile.smartTheme } : {}),
+          ...(input.profile.nicheHighlights ? { nicheHighlights: input.profile.nicheHighlights } : {}),
           saveContactVcfEnabled: input.profile.saveContactVcfEnabled !== false,
         };
 
@@ -1950,6 +1973,15 @@ export const qrService = {
       const company = p.company.trim().slice(0, 120);
       const bio = p.bio.trim().slice(0, 500);
 
+      const nextCardTheme = normalizeCardTheme(
+        p.smartTheme?.presetId || p.cardTheme || hydrated.profile.cardTheme || 'obsidian'
+      );
+      const nextSmartTheme = sanitizeSmartProfileThemeConfig(
+        p.smartTheme ?? hydrated.profile.smartTheme,
+        nextCardTheme
+      );
+      const nextNicheHighlights = sanitizeNicheHighlights(p.nicheHighlights);
+
       nextProfile = {
         fullName,
         designation,
@@ -1965,7 +1997,9 @@ export const qrService = {
         linkedin,
         youtube,
         googleMaps,
-        cardTheme: hydrated.profile.cardTheme || 'obsidian',
+        cardTheme: nextCardTheme,
+        ...(nextSmartTheme ? { smartTheme: nextSmartTheme } : {}),
+        ...(nextNicheHighlights ? { nicheHighlights: nextNicheHighlights } : {}),
         saveContactVcfEnabled: hydrated.profile.saveContactVcfEnabled !== false,
       };
 
@@ -3598,6 +3632,15 @@ export const qrService = {
       const company = p.company.trim().slice(0, 120);
       const bio = p.bio.trim().slice(0, 500);
 
+      const nextCardTheme = normalizeCardTheme(
+        p.smartTheme?.presetId || p.cardTheme || hydrated.profile.cardTheme || 'obsidian'
+      );
+      const nextSmartTheme = sanitizeSmartProfileThemeConfig(
+        p.smartTheme ?? hydrated.profile.smartTheme,
+        nextCardTheme
+      );
+      const nextNicheHighlights = sanitizeNicheHighlights(p.nicheHighlights);
+
       nextProfile = {
         fullName,
         designation,
@@ -3613,7 +3656,9 @@ export const qrService = {
         linkedin,
         youtube,
         googleMaps,
-        cardTheme: hydrated.profile.cardTheme || 'obsidian',
+        cardTheme: nextCardTheme,
+        ...(nextSmartTheme ? { smartTheme: nextSmartTheme } : {}),
+        ...(nextNicheHighlights ? { nicheHighlights: nextNicheHighlights } : {}),
         saveContactVcfEnabled: hydrated.profile.saveContactVcfEnabled !== false,
       };
 

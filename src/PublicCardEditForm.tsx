@@ -1,9 +1,10 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   AlertCircle,
   Briefcase,
   Building2,
   Camera,
+  Eye,
   FileText,
   Globe,
   Instagram,
@@ -21,7 +22,15 @@ import {
   X,
   Youtube,
 } from 'lucide-react';
-import { DynamicQR, PublicClaimPayload } from '../types/qr';
+import {
+  CardTheme,
+  DynamicQR,
+  PublicClaimPayload,
+  SmartProfileNicheHighlights,
+  SmartProfileThemeConfig,
+} from '../types/qr';
+import { SmartCardRenderer } from './SmartCardRenderer';
+import { SmartThemeCustomizer } from './SmartThemeCustomizer';
 import {
   formatWebUrlInput,
   isSafeImageSrc,
@@ -55,6 +64,9 @@ interface SmartProfileEditState {
   linkedin: string;
   youtube: string;
   googleMaps: string;
+  cardTheme: CardTheme;
+  smartTheme?: SmartProfileThemeConfig;
+  nicheHighlights?: SmartProfileNicheHighlights;
 }
 
 export const PublicCardEditForm: React.FC<PublicCardEditFormProps> = ({
@@ -79,6 +91,9 @@ export const PublicCardEditForm: React.FC<PublicCardEditFormProps> = ({
     linkedin: qr.profile.linkedin || '',
     youtube: qr.profile.youtube || '',
     googleMaps: qr.profile.googleMaps || '',
+    cardTheme: qr.profile.cardTheme || 'obsidian',
+    smartTheme: qr.profile.smartTheme,
+    nicheHighlights: qr.profile.nicheHighlights,
   }));
 
   const [redirectTitle, setRedirectTitle] = useState(
@@ -95,6 +110,21 @@ export const PublicCardEditForm: React.FC<PublicCardEditFormProps> = ({
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
+  const [showLivePreview, setShowLivePreview] = useState(false);
+
+  const previewQr = useMemo<DynamicQR>(
+    () => ({
+      ...qr,
+      isClaimed: true,
+      assigned: true,
+      clientName: profileForm.fullName.trim() || qr.clientName,
+      profile: {
+        ...qr.profile,
+        ...profileForm,
+      },
+    }),
+    [qr, profileForm]
+  );
 
   const clearFieldError = (key: string) => {
     setFieldErrors((prev) => {
@@ -294,6 +324,9 @@ export const PublicCardEditForm: React.FC<PublicCardEditFormProps> = ({
             linkedin: normalizedLinkedin,
             youtube: normalizedYoutube,
             googleMaps: normalizedMaps,
+            cardTheme: profileForm.cardTheme,
+            smartTheme: profileForm.smartTheme,
+            nicheHighlights: profileForm.nicheHighlights,
           },
         };
       }
@@ -802,6 +835,38 @@ export const PublicCardEditForm: React.FC<PublicCardEditFormProps> = ({
             />
             {fieldErrors.googleMaps && (
               <p className="mt-1 text-xs text-rose-400">{fieldErrors.googleMaps}</p>
+            )}
+          </div>
+
+          <SmartThemeCustomizer
+            cardTheme={profileForm.cardTheme}
+            smartTheme={profileForm.smartTheme}
+            nicheHighlights={profileForm.nicheHighlights}
+            compact
+            onChange={({ cardTheme, smartTheme, nicheHighlights }) =>
+              setProfileForm((prev) => ({
+                ...prev,
+                cardTheme,
+                smartTheme,
+                nicheHighlights,
+              }))
+            }
+          />
+
+          <div className="space-y-2.5">
+            <button
+              type="button"
+              onClick={() => setShowLivePreview((prev) => !prev)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-700 hover:border-blue-500/45 bg-[#060911] text-xs font-medium text-[#60A5FA] hover:text-white cursor-pointer"
+            >
+              <Eye className="w-3.5 h-3.5" />
+              {showLivePreview ? 'Hide Live Card Preview' : 'Preview Card Appearance'}
+            </button>
+
+            {showLivePreview && (
+              <div className="rounded-2xl border border-slate-800 overflow-hidden max-h-[540px] overflow-y-auto">
+                <SmartCardRenderer qr={previewQr} slug={qr.slug} isPreviewMode />
+              </div>
             )}
           </div>
         </div>

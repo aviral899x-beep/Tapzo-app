@@ -19,6 +19,7 @@ import { InteractiveQRPreview } from '../components/InteractiveQRPreview';
 import { PublicDomainWarningBanner } from '../components/PublicDomainWarningBanner';
 import { SlugReferenceSheet } from '../components/SlugReferenceSheet';
 import { SmartCardRenderer } from '../components/SmartCardRenderer';
+import { SmartThemeCustomizer } from '../components/SmartThemeCustomizer';
 import {
   createEmptyProfile,
   DEFAULT_AVATARS,
@@ -30,7 +31,6 @@ import {
 import {
   AppSettings,
   CardBillingType,
-  CardTheme,
   DynamicQR,
   QRCustomization,
   QRMode,
@@ -480,6 +480,8 @@ export const QRStudioView: React.FC<QRStudioViewProps> = ({
                 ...createEmptyProfile(),
                 company: '',
                 cardTheme: profile.cardTheme,
+                ...(profile.smartTheme ? { smartTheme: profile.smartTheme } : {}),
+                ...(profile.nicheHighlights ? { nicheHighlights: profile.nicheHighlights } : {}),
                 saveContactVcfEnabled: profile.saveContactVcfEnabled,
               },
           redirect: effectiveClaimed
@@ -938,22 +940,20 @@ export const QRStudioView: React.FC<QRStudioViewProps> = ({
                     />
                   </div>
 
-                  <div>
-                    <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                      Digital Card Theme
-                    </label>
-                    <select
-                      value={profile.cardTheme}
-                      onChange={(e) =>
-                        setProfile({ ...profile, cardTheme: e.target.value as CardTheme })
+                  <div className="sm:col-span-2">
+                    <SmartThemeCustomizer
+                      cardTheme={profile.cardTheme}
+                      smartTheme={profile.smartTheme}
+                      nicheHighlights={profile.nicheHighlights}
+                      onChange={({ cardTheme, smartTheme, nicheHighlights }) =>
+                        setProfile((prev) => ({
+                          ...prev,
+                          cardTheme,
+                          smartTheme,
+                          nicheHighlights,
+                        }))
                       }
-                      className="w-full px-3.5 py-2 text-sm bg-[#060911] border border-slate-800 rounded-lg text-white focus:outline-none focus:border-[#3B82F6]"
-                    >
-                      <option value="obsidian">Obsidian + Royal Blue</option>
-                      <option value="indigo">Deep Sapphire</option>
-                      <option value="emerald">Emerald Executive</option>
-                      <option value="ivory">Carbon Slate</option>
-                    </select>
+                    />
                   </div>
                 </div>
 

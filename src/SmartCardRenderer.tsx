@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   ArrowUpRight,
   Check,
+  Clock,
   Copy,
   Download,
   ExternalLink,
@@ -26,7 +27,13 @@ import {
   Youtube,
 } from 'lucide-react';
 import { isQrUnclaimedOrUnassigned } from '../services/qrService';
-import { CardTheme, DynamicQR } from '../types/qr';
+import { DynamicQR } from '../types/qr';
+import {
+  getButtonRadiusClass,
+  hexWithAlpha,
+  parseNicheCategoryList,
+  resolveSafeCardPalette,
+} from '../utils/smartProfileThemes';
 import {
   buildMailtoUrl,
   buildTelUrl,
@@ -43,46 +50,6 @@ interface SmartCardRendererProps {
   isPreviewMode?: boolean;
   footerActions?: React.ReactNode;
 }
-
-const THEME_CONFIG: Record<
-  CardTheme,
-  {
-    headerBg: string;
-    headerText: string;
-    headerSub: string;
-    primaryBtn: string;
-    accentText: string;
-  }
-> = {
-  obsidian: {
-    headerBg: 'bg-gradient-to-br from-[#060911] via-[#0B1530] to-[#1D4ED8]',
-    headerText: 'text-white',
-    headerSub: 'text-blue-100/85',
-    primaryBtn: 'bg-[#2563EB] hover:bg-[#1D4ED8] text-white shadow-lg shadow-blue-600/25',
-    accentText: 'text-[#60A5FA]',
-  },
-  indigo: {
-    headerBg: 'bg-gradient-to-br from-[#0F172A] via-[#1E3A8A] to-[#2563EB]',
-    headerText: 'text-white',
-    headerSub: 'text-blue-100/90',
-    primaryBtn: 'bg-[#1D4ED8] hover:bg-blue-600 text-white shadow-lg shadow-blue-700/25',
-    accentText: 'text-[#60A5FA]',
-  },
-  emerald: {
-    headerBg: 'bg-gradient-to-br from-[#060911] via-[#064E3B] to-[#047857]',
-    headerText: 'text-white',
-    headerSub: 'text-emerald-100/85',
-    primaryBtn: 'bg-emerald-600 hover:bg-emerald-500 text-white',
-    accentText: 'text-emerald-400',
-  },
-  ivory: {
-    headerBg: 'bg-gradient-to-br from-[#0B0F19] via-[#1E293B] to-[#0F172A]',
-    headerText: 'text-white',
-    headerSub: 'text-slate-300',
-    primaryBtn: 'bg-[#2563EB] hover:bg-[#1D4ED8] text-white',
-    accentText: 'text-[#60A5FA]',
-  },
-};
 
 export const SmartCardRenderer: React.FC<SmartCardRendererProps> = ({
   qr,
@@ -557,9 +524,18 @@ export const SmartCardRenderer: React.FC<SmartCardRendererProps> = ({
     );
   }
 
-  // SMART_PROFILE Mode — Luxury Black + Royal Blue Smart Business Card
+  // SMART_PROFILE Mode — Customizable Niche & Default Royal Blue Smart Business Card
   const p = qr.profile;
-  const theme = THEME_CONFIG[p.cardTheme || 'obsidian'];
+  const palette = resolveSafeCardPalette(p);
+  const btnRadiusClass = getButtonRadiusClass(palette.buttonRadius);
+  const cardRadiusClass = palette.buttonRadius === 'sharp' ? 'rounded-2xl' : 'rounded-3xl';
+  const avatarRadiusClass =
+    palette.buttonRadius === 'pill'
+      ? 'rounded-full'
+      : palette.buttonRadius === 'sharp'
+        ? 'rounded-xl'
+        : 'rounded-2xl';
+
   const displayName = p.fullName.trim() || qr.clientName || qr.title || 'TAPZO Member';
   const initials = displayName
     .split(/\s+/)
@@ -604,6 +580,12 @@ export const SmartCardRenderer: React.FC<SmartCardRendererProps> = ({
     },
   ].filter((item) => item.url.valid && item.url.normalized);
 
+  const highlights = p.nicheHighlights;
+  const categoryItems = parseNicheCategoryList(highlights?.categories);
+  const hasNicheSection = Boolean(
+    highlights?.offerOrHighlight || categoryItems.length > 0 || highlights?.timings
+  );
+
   const hasAvatar = isSafeImageSrc(p.avatarUrl) && !imgError;
 
   const handleSaveContact = () => {
@@ -612,17 +594,72 @@ export const SmartCardRenderer: React.FC<SmartCardRendererProps> = ({
     setTimeout(() => setVcfSaved(false), 2200);
   };
 
+  const iconAccentColor = palette.isLightSurface ? palette.primaryAccent : palette.primaryAccent;
+  const whatsappIconColor = palette.isLightSurface ? '#059669' : '#34D399';
+  const dividerColor = palette.isLightSurface
+    ? 'rgba(15, 23, 42, 0.1)'
+    : 'rgba(148, 163, 184, 0.16)';
+  const isBoldMood = palette.layoutMood === 'bold';
+  const isMinimalMood = palette.layoutMood === 'minimal';
+
   return (
-    <div className="min-h-full bg-[#060911] flex flex-col items-center py-4 px-3 sm:py-8 sm:px-4">
-      <div className="w-full max-w-[420px] bg-[#111827] border border-blue-500/30 rounded-3xl overflow-hidden shadow-2xl shadow-blue-950/50">
-        {/* Sleek Dark Obsidian + Royal Blue Gradient Header */}
-        <div className={`${theme.headerBg} px-6 pt-6 pb-7 relative border-b border-blue-400/20`}>
-          <div className="flex items-center justify-between mb-6">
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-white/10 border border-white/20 backdrop-blur-xs text-[11px] font-display font-bold tracking-wider uppercase text-white">
-              <span className="w-1.5 h-1.5 rounded-full bg-[#60A5FA]" />
+    <div
+      className="min-h-full flex flex-col items-center py-4 px-3 sm:py-8 sm:px-4 transition-colors"
+      style={{ backgroundColor: palette.pageBackground }}
+    >
+      <div
+        className={`w-full max-w-[420px] ${cardRadiusClass} overflow-hidden shadow-2xl border`}
+        style={{
+          backgroundColor: palette.cardSurface,
+          borderColor: palette.cardBorder,
+          color: palette.bodyText,
+        }}
+      >
+        {/* Top Accent Bar for Bold Editorial Mood */}
+        {isBoldMood && (
+          <div
+            className="h-1.5 w-full"
+            style={{ backgroundColor: palette.primaryAccent }}
+          />
+        )}
+
+        {/* Dynamic Theme Header */}
+        <div
+          className={`px-6 ${isMinimalMood ? 'pt-5 pb-5' : 'pt-6 pb-7'} relative border-b`}
+          style={{
+            background: isMinimalMood
+              ? palette.headerStart
+              : `linear-gradient(135deg, ${palette.headerStart} 0%, ${palette.headerEnd} 100%)`,
+            borderColor: palette.headerBorder,
+          }}
+        >
+          <div className="flex items-center justify-between gap-2 mb-5">
+            <span
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-display font-bold tracking-wider uppercase`}
+              style={{
+                backgroundColor:
+                  palette.headerText === '#0F172A'
+                    ? 'rgba(15, 23, 42, 0.06)'
+                    : 'rgba(255, 255, 255, 0.1)',
+                borderColor:
+                  palette.headerText === '#0F172A'
+                    ? 'rgba(15, 23, 42, 0.14)'
+                    : 'rgba(255, 255, 255, 0.2)',
+                color: palette.headerText,
+              }}
+            >
+              <span
+                className="w-1.5 h-1.5 rounded-full shrink-0"
+                style={{ backgroundColor: palette.primaryAccent }}
+              />
               {p.company || 'TAPZO'}
             </span>
-            <span className="font-mono text-[11px] text-blue-200/80">{qr.slug}</span>
+            <span
+              className="font-mono text-[11px] truncate"
+              style={{ color: palette.headerSubtext }}
+            >
+              {qr.slug}
+            </span>
           </div>
 
           <div className="flex items-center gap-4">
@@ -632,41 +669,80 @@ export const SmartCardRenderer: React.FC<SmartCardRendererProps> = ({
                 alt={displayName}
                 referrerPolicy="no-referrer"
                 onError={() => setImgError(true)}
-                className="w-16 h-16 rounded-2xl object-cover border-2 border-blue-400/40 shrink-0 bg-slate-900 shadow-lg"
+                className={`${isBoldMood ? 'w-18 h-18' : 'w-16 h-16'} ${avatarRadiusClass} object-cover border-2 shrink-0 shadow-lg`}
+                style={{
+                  borderColor: hexWithAlpha(palette.primaryAccent, 0.55),
+                  backgroundColor: palette.cardSurface,
+                }}
               />
             ) : (
-              <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-slate-800 to-slate-900 border border-blue-400/30 flex items-center justify-center text-lg font-display font-bold text-white shrink-0">
+              <div
+                className={`${isBoldMood ? 'w-18 h-18' : 'w-16 h-16'} ${avatarRadiusClass} border flex items-center justify-center text-lg font-display font-bold shrink-0 shadow-md`}
+                style={{
+                  backgroundColor:
+                    palette.headerText === '#0F172A'
+                      ? 'rgba(15, 23, 42, 0.08)'
+                      : 'rgba(15, 23, 42, 0.55)',
+                  borderColor: hexWithAlpha(palette.primaryAccent, 0.45),
+                  color: palette.headerText,
+                }}
+              >
                 {initials || 'TP'}
               </div>
             )}
 
             <div className="min-w-0">
-              <h1 className={`text-xl font-bold font-display leading-tight truncate ${theme.headerText}`}>
+              <h1
+                className={`${isBoldMood ? 'text-2xl tracking-tight' : 'text-xl'} font-bold font-display leading-tight truncate`}
+                style={{ color: palette.headerText }}
+              >
                 {displayName}
               </h1>
               {p.designation && (
-                <p className={`text-sm mt-0.5 leading-snug ${theme.headerSub}`}>
+                <p
+                  className="text-sm mt-0.5 leading-snug font-medium"
+                  style={{ color: palette.headerSubtext }}
+                >
                   {p.designation}
                 </p>
               )}
-              {p.company && (
-                <p className="text-xs mt-1 text-blue-200/70">{p.company}</p>
-              )}
+              {highlights?.tagline ? (
+                <p
+                  className="text-xs mt-1 font-medium"
+                  style={{ color: palette.headerSubtext }}
+                >
+                  {highlights.tagline}
+                </p>
+              ) : p.company ? (
+                <p className="text-xs mt-1" style={{ color: palette.headerSubtext }}>
+                  {p.company}
+                </p>
+              ) : null}
             </div>
           </div>
 
           {p.bio && (
-            <p className="mt-4 text-xs leading-relaxed text-slate-200/90">{p.bio}</p>
+            <p
+              className="mt-4 text-xs leading-relaxed"
+              style={{ color: palette.headerSubtext }}
+            >
+              {p.bio}
+            </p>
           )}
         </div>
 
-        {/* High-Contrast Action Controls */}
+        {/* High-Contrast Action Controls & Optional Niche Showcase */}
         <div className="p-5 space-y-5">
           {p.saveContactVcfEnabled !== false && (
             <button
               type="button"
               onClick={handleSaveContact}
-              className={`w-full flex items-center justify-center gap-2 py-3 px-4 rounded-xl text-sm font-semibold transition-colors cursor-pointer ${theme.primaryBtn}`}
+              className={`w-full min-h-[46px] flex items-center justify-center gap-2 py-3 px-4 ${btnRadiusClass} text-sm font-semibold border transition-opacity hover:opacity-95 cursor-pointer shadow-md`}
+              style={{
+                backgroundColor: palette.primaryButtonBg,
+                color: palette.primaryButtonText,
+                borderColor: palette.primaryButtonBorder,
+              }}
             >
               {vcfSaved ? (
                 <>
@@ -676,111 +752,208 @@ export const SmartCardRenderer: React.FC<SmartCardRendererProps> = ({
               ) : (
                 <>
                   <UserPlus className="w-4 h-4" />
-                  Save Contact (.vcf)
+                  {highlights?.ctaLabel?.trim() || 'Save Contact (.vcf)'}
                 </>
               )}
             </button>
           )}
 
-          <div className="grid grid-cols-2 gap-2.5">
-            {telHref && (
-              <a
-                href={telHref}
-                className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl bg-[#0B0F19] border border-slate-800 hover:border-blue-500/40 transition-colors text-slate-100"
-              >
-                <Phone className={`w-4 h-4 shrink-0 ${theme.accentText}`} />
-                <span className="text-xs font-medium truncate">Call</span>
-              </a>
-            )}
-            {waHref && (
-              <a
-                href={waHref}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl bg-[#0B0F19] border border-slate-800 hover:border-emerald-500/40 transition-colors text-slate-100"
-              >
-                <MessageCircle className="w-4 h-4 shrink-0 text-emerald-400" />
-                <span className="text-xs font-medium truncate">WhatsApp</span>
-              </a>
-            )}
-            {mailHref && (
-              <a
-                href={mailHref}
-                className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl bg-[#0B0F19] border border-slate-800 hover:border-blue-500/40 transition-colors text-slate-100"
-              >
-                <Mail className={`w-4 h-4 shrink-0 ${theme.accentText}`} />
-                <span className="text-xs font-medium truncate">Email</span>
-              </a>
-            )}
-            {webHref && (
-              <a
-                href={webHref}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl bg-[#0B0F19] border border-slate-800 hover:border-blue-500/40 transition-colors text-slate-100"
-              >
-                <Globe className={`w-4 h-4 shrink-0 ${theme.accentText}`} />
-                <span className="text-xs font-medium truncate">Website</span>
-              </a>
-            )}
-          </div>
+          {/* Optional Niche Highlights (Store Collections, Services, Offer, Timings) */}
+          {hasNicheSection && (
+            <div className="space-y-3">
+              {highlights?.offerOrHighlight && (
+                <div
+                  className={`px-3.5 py-2.5 ${btnRadiusClass} border flex items-start gap-2 text-xs font-medium leading-snug`}
+                  style={{
+                    backgroundColor: palette.highlightBg,
+                    borderColor: palette.highlightBorder,
+                    color: palette.highlightText,
+                  }}
+                >
+                  <Sparkles
+                    className="w-4 h-4 shrink-0 mt-0.5"
+                    style={{ color: palette.primaryAccent }}
+                  />
+                  <span>{highlights.offerOrHighlight}</span>
+                </div>
+              )}
+
+              {categoryItems.length > 0 && (
+                <div className="space-y-2">
+                  <div
+                    className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider"
+                    style={{ color: palette.mutedText }}
+                  >
+                    <Tag className="w-3 h-3" style={{ color: palette.primaryAccent }} />
+                    {palette.sectionHeading}
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {categoryItems.map((item, idx) => (
+                      <div
+                        key={`${item}-${idx}`}
+                        className="px-3 py-2 rounded-lg border text-xs font-medium truncate"
+                        style={{
+                          backgroundColor: palette.tileBg,
+                          borderColor: palette.tileBorder,
+                          color: palette.tileText,
+                        }}
+                        title={item}
+                      >
+                        {item}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {highlights?.timings && (
+                <div
+                  className="flex items-center gap-2 text-xs px-3 py-2 rounded-lg border"
+                  style={{
+                    backgroundColor: palette.tileBg,
+                    borderColor: palette.tileBorder,
+                    color: palette.tileText,
+                  }}
+                >
+                  <Clock className="w-3.5 h-3.5 shrink-0" style={{ color: palette.primaryAccent }} />
+                  <span className="truncate">{highlights.timings}</span>
+                </div>
+              )}
+            </div>
+          )}
+
+          {(telHref || waHref || mailHref || webHref) && (
+            <div className="grid grid-cols-2 gap-2.5">
+              {telHref && (
+                <a
+                  href={telHref}
+                  className={`min-h-[44px] flex items-center gap-2.5 px-3.5 py-2.5 ${btnRadiusClass} border transition-opacity hover:opacity-90`}
+                  style={{
+                    backgroundColor: palette.tileBg,
+                    borderColor: palette.tileBorder,
+                    color: palette.tileText,
+                  }}
+                >
+                  <Phone className="w-4 h-4 shrink-0" style={{ color: iconAccentColor }} />
+                  <span className="text-xs font-medium truncate">Call</span>
+                </a>
+              )}
+              {waHref && (
+                <a
+                  href={waHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className={`min-h-[44px] flex items-center gap-2.5 px-3.5 py-2.5 ${btnRadiusClass} border transition-opacity hover:opacity-90`}
+                  style={{
+                    backgroundColor: palette.tileBg,
+                    borderColor: palette.tileBorder,
+                    color: palette.tileText,
+                  }}
+                >
+                  <MessageCircle
+                    className="w-4 h-4 shrink-0"
+                    style={{ color: whatsappIconColor }}
+                  />
+                  <span className="text-xs font-medium truncate">WhatsApp</span>
+                </a>
+              )}
+              {mailHref && (
+                <a
+                  href={mailHref}
+                  className={`min-h-[44px] flex items-center gap-2.5 px-3.5 py-2.5 ${btnRadiusClass} border transition-opacity hover:opacity-90`}
+                  style={{
+                    backgroundColor: palette.tileBg,
+                    borderColor: palette.tileBorder,
+                    color: palette.tileText,
+                  }}
+                >
+                  <Mail className="w-4 h-4 shrink-0" style={{ color: iconAccentColor }} />
+                  <span className="text-xs font-medium truncate">Email</span>
+                </a>
+              )}
+              {webHref && (
+                <a
+                  href={webHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className={`min-h-[44px] flex items-center gap-2.5 px-3.5 py-2.5 ${btnRadiusClass} border transition-opacity hover:opacity-90`}
+                  style={{
+                    backgroundColor: palette.tileBg,
+                    borderColor: palette.tileBorder,
+                    color: palette.tileText,
+                  }}
+                >
+                  <Globe className="w-4 h-4 shrink-0" style={{ color: iconAccentColor }} />
+                  <span className="text-xs font-medium truncate">Website</span>
+                </a>
+              )}
+            </div>
+          )}
 
           {(p.phone || p.email || p.website || p.upiId) && (
-            <div className="border-t border-slate-800 pt-4 space-y-2.5">
+            <div className="pt-4 space-y-2.5 border-t" style={{ borderColor: dividerColor }}>
               {p.phone && (
                 <div className="flex items-center justify-between gap-2 text-xs">
-                  <span className="text-slate-400">Phone</span>
+                  <span style={{ color: palette.mutedText }}>Phone</span>
                   <button
                     type="button"
                     onClick={() => handleCopy('phone', p.phone)}
-                    className="inline-flex items-center gap-1.5 font-mono text-slate-200 hover:text-[#60A5FA] cursor-pointer"
+                    className="inline-flex items-center gap-1.5 font-mono cursor-pointer hover:opacity-80"
+                    style={{ color: palette.bodyText }}
                   >
                     {p.phone}
                     {copiedKey === 'phone' ? (
-                      <Check className="w-3 h-3 text-emerald-400" />
+                      <Check className="w-3 h-3 text-emerald-500" />
                     ) : (
-                      <Copy className="w-3 h-3 text-slate-500" />
+                      <Copy className="w-3 h-3" style={{ color: palette.mutedText }} />
                     )}
                   </button>
                 </div>
               )}
               {p.email && (
                 <div className="flex items-center justify-between gap-2 text-xs">
-                  <span className="text-slate-400">Email</span>
+                  <span style={{ color: palette.mutedText }}>Email</span>
                   <button
                     type="button"
                     onClick={() => handleCopy('email', p.email)}
-                    className="inline-flex items-center gap-1.5 text-slate-200 hover:text-[#60A5FA] truncate max-w-[230px] cursor-pointer"
+                    className="inline-flex items-center gap-1.5 truncate max-w-[230px] cursor-pointer hover:opacity-80"
+                    style={{ color: palette.bodyText }}
                   >
                     <span className="truncate">{p.email}</span>
                     {copiedKey === 'email' ? (
-                      <Check className="w-3 h-3 text-emerald-400 shrink-0" />
+                      <Check className="w-3 h-3 text-emerald-500 shrink-0" />
                     ) : (
-                      <Copy className="w-3 h-3 text-slate-500 shrink-0" />
+                      <Copy className="w-3 h-3 shrink-0" style={{ color: palette.mutedText }} />
                     )}
                   </button>
                 </div>
               )}
               {p.upiId && (
                 <div className="flex items-center justify-between gap-2 text-xs pt-1">
-                  <span className="text-slate-400">UPI ID</span>
+                  <span style={{ color: palette.mutedText }}>UPI ID</span>
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
                       onClick={() => handleCopy('upi', p.upiId)}
-                      className="inline-flex items-center gap-1 font-mono text-slate-200 hover:text-[#60A5FA] cursor-pointer"
+                      className="inline-flex items-center gap-1 font-mono cursor-pointer hover:opacity-80"
+                      style={{ color: palette.bodyText }}
                     >
                       {p.upiId}
                       {copiedKey === 'upi' ? (
-                        <Check className="w-3 h-3 text-emerald-400" />
+                        <Check className="w-3 h-3 text-emerald-500" />
                       ) : (
-                        <Copy className="w-3 h-3 text-slate-500" />
+                        <Copy className="w-3 h-3" style={{ color: palette.mutedText }} />
                       )}
                     </button>
                     {upiHref && (
                       <a
                         href={upiHref}
-                        className="px-2.5 py-1 rounded-md bg-[#2563EB]/20 border border-blue-500/30 text-[#60A5FA] hover:bg-[#2563EB]/30 font-medium text-[11px] transition-colors"
+                        className="px-2.5 py-1 rounded-md border font-medium text-[11px] transition-opacity hover:opacity-90"
+                        style={{
+                          backgroundColor: palette.highlightBg,
+                          borderColor: palette.highlightBorder,
+                          color: palette.highlightText,
+                        }}
                       >
                         Pay
                       </a>
@@ -792,8 +965,13 @@ export const SmartCardRenderer: React.FC<SmartCardRendererProps> = ({
           )}
 
           {socialItems.length > 0 && (
-            <div className="border-t border-slate-800 pt-4">
-              <div className="text-xs font-medium text-slate-400 mb-2.5">Connect</div>
+            <div className="pt-4 border-t" style={{ borderColor: dividerColor }}>
+              <div
+                className="text-xs font-medium mb-2.5"
+                style={{ color: palette.mutedText }}
+              >
+                Connect
+              </div>
               <div className="grid grid-cols-2 gap-2">
                 {socialItems.map((item) => {
                   const Icon = item.icon;
@@ -803,13 +981,24 @@ export const SmartCardRenderer: React.FC<SmartCardRendererProps> = ({
                       href={item.url.normalized}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="flex items-center justify-between px-3 py-2 rounded-xl bg-[#0B0F19] hover:border-blue-500/40 border border-slate-800 text-slate-200 text-xs font-medium transition-colors"
+                      className={`min-h-[42px] flex items-center justify-between px-3 py-2 ${btnRadiusClass} border text-xs font-medium transition-opacity hover:opacity-90`}
+                      style={{
+                        backgroundColor: palette.tileBg,
+                        borderColor: palette.tileBorder,
+                        color: palette.tileText,
+                      }}
                     >
                       <span className="flex items-center gap-2 truncate">
-                        <Icon className="w-3.5 h-3.5 text-[#60A5FA] shrink-0" />
+                        <Icon
+                          className="w-3.5 h-3.5 shrink-0"
+                          style={{ color: palette.primaryAccent }}
+                        />
                         {item.label}
                       </span>
-                      <ArrowUpRight className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                      <ArrowUpRight
+                        className="w-3.5 h-3.5 shrink-0"
+                        style={{ color: palette.mutedText }}
+                      />
                     </a>
                   );
                 })}
@@ -817,17 +1006,27 @@ export const SmartCardRenderer: React.FC<SmartCardRendererProps> = ({
             </div>
           )}
 
-          <div className="pt-3 border-t border-slate-800 flex items-center justify-between text-[11px] text-slate-500">
+          <div
+            className="pt-3 border-t flex items-center justify-between text-[11px]"
+            style={{ borderColor: dividerColor, color: palette.mutedText }}
+          >
             <button
               type="button"
               onClick={handleSaveContact}
-              className="inline-flex items-center gap-1 hover:text-slate-300 transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1 hover:opacity-80 transition-opacity cursor-pointer"
             >
               <Download className="w-3 h-3" />
               vCard 3.0
             </button>
-            <span className="inline-flex items-center gap-1.5 font-display font-semibold text-slate-400">
-              <span className="px-1.5 py-0.5 rounded bg-gradient-to-r from-slate-800 to-slate-700 border border-slate-600 text-[10px] text-slate-200 tracking-wider">
+            <span className="inline-flex items-center gap-1.5 font-display font-semibold">
+              <span
+                className="px-1.5 py-0.5 rounded border text-[10px] tracking-wider"
+                style={{
+                  backgroundColor: palette.tileBg,
+                  borderColor: palette.tileBorder,
+                  color: palette.tileText,
+                }}
+              >
                 TAPZO
               </span>
               Smart Card
