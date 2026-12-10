@@ -29,19 +29,19 @@ import {
   UpiData,
   WhatsAppApiSettings,
   WhatsAppData,
-} from './types/qr';
+} from '../types/qr';
 import {
   normalizeCardTheme,
   sanitizeNicheHighlights,
   sanitizeSmartProfileThemeConfig,
-} from './smartProfileThemes';
-import { dispatchBrowserPushNotification, getTierLabel } from './notifications';
+} from '../utils/smartProfileThemes';
+import { dispatchBrowserPushNotification, getTierLabel } from '../utils/notifications';
 import {
   generatePinSalt,
   hashFourDigitPin,
   isValidFourDigitPin,
   verifyFourDigitPin,
-} from './pinAuth';
+} from '../utils/pinAuth';
 import {
   addDaysIso,
   addMonthsIso,
@@ -58,7 +58,7 @@ import {
   normalizeRenewalPricing,
   normalizeUtrNumber,
   renderExpiryAlertMessage,
-} from './subscription';
+} from '../utils/subscription';
 import {
   buildUpiUrl,
   buildWhatsAppUrl,
@@ -71,7 +71,7 @@ import {
   validateAnySafeProtocolUrl,
   validateCustomBaseDomain,
   validateUrl,
-} from './validation';
+} from '../utils/validation';
 import { supabase } from './supabaseClient';
 
 const LOCAL_PREF_KEYS = {
@@ -2883,15 +2883,26 @@ export const qrService = {
           validityMonths: item.validityMonths,
           activatedAt: item.activatedAt,
           expiresAt: item.expiresAt,
-          profile: {
-            ...createEmptyProfile(),
-            ...(item.profile || {}),
-            website: safeUrl(item.profile?.website || ''),
-            instagram: safeUrl(item.profile?.instagram || ''),
-            linkedin: safeUrl(item.profile?.linkedin || ''),
-            youtube: safeUrl(item.profile?.youtube || ''),
-            googleMaps: safeUrl(item.profile?.googleMaps || ''),
-          },
+          profile: (() => {
+            const importedCardTheme = normalizeCardTheme(item.profile?.cardTheme);
+            const importedSmartTheme = sanitizeSmartProfileThemeConfig(
+              item.profile?.smartTheme,
+              importedCardTheme
+            );
+            const importedHighlights = sanitizeNicheHighlights(item.profile?.nicheHighlights);
+            return {
+              ...createEmptyProfile(),
+              ...(item.profile || {}),
+              cardTheme: importedCardTheme,
+              ...(importedSmartTheme ? { smartTheme: importedSmartTheme } : {}),
+              ...(importedHighlights ? { nicheHighlights: importedHighlights } : {}),
+              website: safeUrl(item.profile?.website || ''),
+              instagram: safeUrl(item.profile?.instagram || ''),
+              linkedin: safeUrl(item.profile?.linkedin || ''),
+              youtube: safeUrl(item.profile?.youtube || ''),
+              googleMaps: safeUrl(item.profile?.googleMaps || ''),
+            };
+          })(),
           redirect: {
             targetUrl: safeUrl(item.redirect?.targetUrl || ''),
             fallbackUrl: safeUrl(item.redirect?.fallbackUrl || ''),
@@ -3301,7 +3312,17 @@ export const qrService = {
       throw new Error(formatSupabaseError(updateErr, 'Failed to save client sign-in details'));
     }
 
-    const hydrated = hydrateQrRow(updatedRow as DbQrCodeRow, null);
+    let existingProfileRow: DbSmartProfileRow | null = null;
+    if (existingRow.mode === 'SMART_PROFILE') {
+      const { data: profData } = await supabase
+        .from('smart_profiles')
+        .select('*')
+        .eq('qr_id', existingRow.id)
+        .maybeSingle();
+      existingProfileRow = (profData as DbSmartProfileRow | null) || null;
+    }
+
+    const hydrated = hydrateQrRow(updatedRow as DbQrCodeRow, existingProfileRow);
     return {
       qr: hydrated,
       matchedExisting: Boolean(matchedRecord),
