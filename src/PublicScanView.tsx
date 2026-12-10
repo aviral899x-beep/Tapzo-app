@@ -40,11 +40,11 @@ import {
   X,
   Youtube,
 } from 'lucide-react';
-import { ForgotPinPanel } from './ForgotPinPanel';
-import { PublicCardEditForm } from './PublicCardEditForm';
-import { SmartCardRenderer } from './SmartCardRenderer';
-import { SmartThemeCustomizer } from './SmartThemeCustomizer';
-import { isQrUnclaimedOrUnassigned, qrService } from './qrService';
+import { ForgotPinPanel } from '../components/ForgotPinPanel';
+import { PublicCardEditForm } from '../components/PublicCardEditForm';
+import { SmartCardRenderer } from '../components/SmartCardRenderer';
+import { SmartThemeCustomizer } from '../components/SmartThemeCustomizer';
+import { isQrUnclaimedOrUnassigned, qrService } from '../services/qrService';
 import {
   CardTheme,
   DynamicQR,
@@ -54,8 +54,8 @@ import {
   RenewalPlanKey,
   SmartProfileNicheHighlights,
   SmartProfileThemeConfig,
-} from './types/qr';
-import { isValidFourDigitPin } from './pinAuth';
+} from '../types/qr';
+import { isValidFourDigitPin } from '../utils/pinAuth';
 import {
   DEFAULT_RENEWAL_PRICING,
   formatExpiryDate,
@@ -67,7 +67,7 @@ import {
   normalizeUtrNumber,
   RENEWAL_PLANS,
   UTR_PAYMENT_INSTRUCTION,
-} from './subscription';
+} from '../utils/subscription';
 import {
   buildUpiUrl,
   buildWhatsAppUrl,
@@ -78,7 +78,7 @@ import {
   isValidUpiId,
   normalizePhoneNumber,
   validateUrl,
-} from './validation';
+} from '../utils/validation';
 
 interface PublicScanViewProps {
   slug: string;
@@ -172,18 +172,41 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
   const [showActivationCardPreview, setShowActivationCardPreview] = useState(false);
 
   const activationPreviewQr = useMemo<DynamicQR | null>(() => {
-    if (!qr || qr.mode !== 'SMART_PROFILE') return null;
+    if (!qr) return null;
+    const resolvedTitle =
+      qr.mode === 'REDIRECT_URL'
+        ? redirectTitle.trim() || qr.title || 'Your Link'
+        : qr.mode === 'WHATSAPP'
+          ? waName.trim() || qr.title || 'WhatsApp Chat'
+          : qr.mode === 'UPI_PAYMENT'
+            ? upiName.trim() || qr.title || 'UPI Merchant'
+            : profileForm.fullName.trim() || qr.clientName || 'Your Name';
+
     return {
       ...qr,
       isClaimed: true,
       assigned: true,
-      clientName: profileForm.fullName.trim() || qr.clientName || 'Your Name',
+      title: resolvedTitle,
+      clientName: resolvedTitle,
       profile: {
         ...qr.profile,
         ...profileForm,
       },
+      redirect: {
+        ...qr.redirect,
+        targetUrl: redirectUrl.trim() || 'https://yourwebsite.com',
+      },
+      whatsapp: {
+        ...qr.whatsapp,
+        phone: waNumber.trim() || '+91 98201 44510',
+      },
+      upi: {
+        ...qr.upi,
+        payeeName: upiName.trim() || resolvedTitle,
+        upiId: upiIdInput.trim() || 'merchant@icici',
+      },
     };
-  }, [qr, profileForm]);
+  }, [qr, profileForm, redirectTitle, redirectUrl, waName, waNumber, upiName, upiIdInput]);
 
   // Client Sign-In before activation (strictly stored in Supabase & hidden publicly)
   const [signInMode, setSignInMode] = useState<'new' | 'existing'>('new');
@@ -622,6 +645,9 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
           mode: 'REDIRECT_URL',
           title: cleanTitle,
           websiteUrl: urlCheck.normalized,
+          cardTheme: profileForm.cardTheme,
+          smartTheme: profileForm.smartTheme,
+          nicheHighlights: profileForm.nicheHighlights,
         };
       }
     } else if (qr.mode === 'WHATSAPP') {
@@ -644,6 +670,9 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
           mode: 'WHATSAPP',
           name: cleanName,
           whatsappNumber: normalizedWa,
+          cardTheme: profileForm.cardTheme,
+          smartTheme: profileForm.smartTheme,
+          nicheHighlights: profileForm.nicheHighlights,
         };
       }
     } else {
@@ -664,6 +693,9 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
           mode: 'UPI_PAYMENT',
           name: cleanName,
           upiId: cleanUpi,
+          cardTheme: profileForm.cardTheme,
+          smartTheme: profileForm.smartTheme,
+          nicheHighlights: profileForm.nicheHighlights,
         };
       }
     }
@@ -2046,46 +2078,6 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
                         <p className="mt-1 text-xs text-rose-400">{fieldErrors.googleMaps}</p>
                       )}
                     </div>
-
-                    <SmartThemeCustomizer
-                      cardTheme={profileForm.cardTheme}
-                      smartTheme={profileForm.smartTheme}
-                      nicheHighlights={profileForm.nicheHighlights}
-                      compact
-                      onChange={({ cardTheme, smartTheme, nicheHighlights }) =>
-                        setProfileForm((prev) => ({
-                          ...prev,
-                          cardTheme,
-                          smartTheme,
-                          nicheHighlights,
-                        }))
-                      }
-                    />
-
-                    {activationPreviewQr && (
-                      <div className="space-y-2.5">
-                        <button
-                          type="button"
-                          onClick={() => setShowActivationCardPreview((prev) => !prev)}
-                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-700 hover:border-blue-500/45 bg-[#060911] text-xs font-medium text-[#60A5FA] hover:text-white cursor-pointer"
-                        >
-                          <Eye className="w-3.5 h-3.5" />
-                          {showActivationCardPreview
-                            ? 'Hide Live Card Preview'
-                            : 'Preview Card Appearance'}
-                        </button>
-
-                        {showActivationCardPreview && (
-                          <div className="rounded-2xl border border-slate-800 overflow-hidden max-h-[540px] overflow-y-auto">
-                            <SmartCardRenderer
-                              qr={activationPreviewQr}
-                              slug={qr.slug}
-                              isPreviewMode
-                            />
-                          </div>
-                        )}
-                      </div>
-                    )}
                   </div>
                 )}
 
@@ -2298,6 +2290,47 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
                   </div>
                 )}
 
+                <SmartThemeCustomizer
+                  mode={qr.mode}
+                  cardTheme={profileForm.cardTheme}
+                  smartTheme={profileForm.smartTheme}
+                  nicheHighlights={profileForm.nicheHighlights}
+                  compact
+                  onChange={({ cardTheme, smartTheme, nicheHighlights }) =>
+                    setProfileForm((prev) => ({
+                      ...prev,
+                      cardTheme,
+                      smartTheme,
+                      nicheHighlights,
+                    }))
+                  }
+                />
+
+                {activationPreviewQr && (
+                  <div className="space-y-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setShowActivationCardPreview((prev) => !prev)}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-700 hover:border-blue-500/45 bg-[#060911] text-xs font-medium text-[#60A5FA] hover:text-white cursor-pointer"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      {showActivationCardPreview
+                        ? 'Hide Live Card Preview'
+                        : 'Preview Card Appearance'}
+                    </button>
+
+                    {showActivationCardPreview && (
+                      <div className="rounded-2xl border border-slate-800 overflow-hidden max-h-[540px] overflow-y-auto">
+                        <SmartCardRenderer
+                          qr={activationPreviewQr}
+                          slug={qr.slug}
+                          isPreviewMode
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {claimError && (
                   <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/35 text-rose-300 text-xs flex items-start gap-2">
                     <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
@@ -2338,11 +2371,7 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
           )
         ) : isEditingOwnedCard && verifiedOwnerAuth ? (
           <div className="min-h-full bg-[#060911] flex items-center justify-center p-4 sm:p-6">
-            <div
-              className={`w-full ${
-                qr.mode === 'SMART_PROFILE' ? 'max-w-xl' : 'max-w-md'
-              } bg-[#111827] border border-blue-500/30 rounded-3xl overflow-hidden shadow-2xl shadow-blue-950/50`}
-            >
+            <div className="w-full max-w-xl bg-[#111827] border border-blue-500/30 rounded-3xl overflow-hidden shadow-2xl shadow-blue-950/50">
               <div className="bg-gradient-to-br from-[#060911] via-[#0B1530] to-[#1D4ED8] px-6 pt-6 pb-5 border-b border-blue-400/20">
                 <div className="flex items-center justify-between mb-3">
                   <div className="inline-flex items-center gap-2 font-display font-bold text-white text-sm">

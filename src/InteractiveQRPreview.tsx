@@ -25,15 +25,16 @@ import {
   QREyeShape,
   QRGradientType,
   QRModuleShape,
-} from './types/qr';
-import { serializeQrStyleJson } from './qrService';
-import { downloadQRPng, downloadQRSvg, resolveQRStyle } from './qrExport';
+} from '../types/qr';
+import { serializeQrStyleJson } from '../services/qrService';
+import { downloadQRPng, downloadQRSvg, resolveQRStyle } from '../utils/qrExport';
 import {
   getBackdropAdjustedContrast,
   getHexContrastRatio,
   isSafeImageSrc,
-} from './validation';
+} from '../utils/validation';
 import { QRCodeGraphic } from './QRCodeGraphic';
+import { HexColorControl } from './HexColorControl';
 
 interface InteractiveQRPreviewProps {
   resolverUrl: string;
@@ -735,49 +736,29 @@ export const InteractiveQRPreview: React.FC<InteractiveQRPreviewProps> = ({
 
         {/* Custom Colors: Primary, Gradient Secondary, Eye / Finder Color */}
         <div className="space-y-3">
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <div className="text-[11px] text-slate-400 mb-1.5">Primary Ink Color</div>
-              <div className="flex items-center gap-1.5">
-                {FG_PRESETS.map((hex) => (
-                  <button
-                    key={hex}
-                    type="button"
-                    onClick={() => update({ fgColor: hex })}
-                    className={`w-5 h-5 rounded border cursor-pointer ${
-                      style.fgColor.toUpperCase() === hex
-                        ? 'ring-2 ring-[#3B82F6] border-white'
-                        : 'border-slate-700'
-                    }`}
-                    style={{ backgroundColor: hex }}
-                    aria-label={`Foreground ${hex}`}
-                  />
-                ))}
-                <input
-                  type="color"
-                  value={style.fgColor}
-                  onChange={(e) => update({ fgColor: e.target.value })}
-                  className="w-6 h-6 rounded border border-slate-700 bg-transparent cursor-pointer"
-                  aria-label="Custom primary color"
-                />
-              </div>
+              <HexColorControl
+                value={style.fgColor}
+                fallbackColor="#0B0F17"
+                presets={FG_PRESETS}
+                ariaLabel="Primary Ink Color"
+                compact
+                onChange={(hex) => update({ fgColor: hex })}
+              />
             </div>
 
             {style.themeMode !== 'classic' && (
               <div>
                 <div className="text-[11px] text-slate-400 mb-1.5">Gradient Accent Color</div>
-                <div className="flex items-center gap-2">
-                  <input
-                    type="color"
-                    value={style.secondaryColor}
-                    onChange={(e) => update({ secondaryColor: e.target.value })}
-                    className="w-6 h-6 rounded border border-slate-700 bg-transparent cursor-pointer"
-                    aria-label="Gradient secondary color"
-                  />
-                  <span className="font-mono text-[11px] text-slate-300 uppercase">
-                    {style.secondaryColor}
-                  </span>
-                </div>
+                <HexColorControl
+                  value={style.secondaryColor}
+                  fallbackColor="#2563EB"
+                  ariaLabel="Gradient Accent Color"
+                  compact
+                  onChange={(hex) => update({ secondaryColor: hex })}
+                />
               </div>
             )}
           </div>
@@ -796,61 +777,28 @@ export const InteractiveQRPreview: React.FC<InteractiveQRPreviewProps> = ({
                   </button>
                 )}
             </div>
-            <div className="flex items-center gap-1.5">
-              {FG_PRESETS.map((hex) => (
-                <button
-                  key={`eye_${hex}`}
-                  type="button"
-                  onClick={() => update({ eyeColor: hex })}
-                  className={`w-5 h-5 rounded border cursor-pointer ${
-                    style.eyeColor.toUpperCase() === hex
-                      ? 'ring-2 ring-[#3B82F6] border-white'
-                      : 'border-slate-700'
-                  }`}
-                  style={{ backgroundColor: hex }}
-                  aria-label={`Eye finder color ${hex}`}
-                />
-              ))}
-              <input
-                type="color"
-                value={style.eyeColor}
-                onChange={(e) => update({ eyeColor: e.target.value })}
-                className="w-6 h-6 rounded border border-slate-700 bg-transparent cursor-pointer"
-                aria-label="Custom eye finder color"
-              />
-              <span className="font-mono text-[11px] text-slate-400 uppercase ml-1">
-                {style.eyeColor}
-              </span>
-            </div>
+            <HexColorControl
+              value={style.eyeColor}
+              fallbackColor={style.fgColor}
+              presets={FG_PRESETS}
+              ariaLabel="Eye Finder Color"
+              compact
+              onChange={(hex) => update({ eyeColor: hex })}
+            />
           </div>
         </div>
 
         {style.themeMode !== 'shop_backdrop' && (
           <div>
             <div className="text-[11px] text-slate-400 mb-1.5">QR Background Surface</div>
-            <div className="flex items-center gap-1.5">
-              {BG_PRESETS.map((hex) => (
-                <button
-                  key={hex}
-                  type="button"
-                  onClick={() => update({ bgColor: hex })}
-                  className={`w-6 h-6 rounded-md border cursor-pointer ${
-                    style.bgColor.toUpperCase() === hex
-                      ? 'ring-2 ring-[#3B82F6] border-slate-400'
-                      : 'border-slate-700'
-                  }`}
-                  style={{ backgroundColor: hex }}
-                  aria-label={`Background ${hex}`}
-                />
-              ))}
-              <input
-                type="color"
-                value={style.bgColor}
-                onChange={(e) => update({ bgColor: e.target.value })}
-                className="w-6 h-6 rounded border border-slate-700 bg-transparent cursor-pointer"
-                aria-label="Custom background color"
-              />
-            </div>
+            <HexColorControl
+              value={style.bgColor}
+              fallbackColor="#FFFFFF"
+              presets={BG_PRESETS}
+              ariaLabel="QR Background Surface"
+              compact
+              onChange={(hex) => update({ bgColor: hex })}
+            />
           </div>
         )}
       </div>

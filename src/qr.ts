@@ -361,18 +361,27 @@ export type PublicClaimPayload =
       clientSignIn?: PublicClaimClientSignInInput;
       title: string;
       websiteUrl: string;
+      cardTheme?: CardTheme;
+      smartTheme?: SmartProfileThemeConfig;
+      nicheHighlights?: SmartProfileNicheHighlights;
     }
   | {
       mode: 'WHATSAPP';
       clientSignIn?: PublicClaimClientSignInInput;
       name: string;
       whatsappNumber: string;
+      cardTheme?: CardTheme;
+      smartTheme?: SmartProfileThemeConfig;
+      nicheHighlights?: SmartProfileNicheHighlights;
     }
   | {
       mode: 'UPI_PAYMENT';
       clientSignIn?: PublicClaimClientSignInInput;
       name: string;
       upiId: string;
+      cardTheme?: CardTheme;
+      smartTheme?: SmartProfileThemeConfig;
+      nicheHighlights?: SmartProfileNicheHighlights;
     };
 
 export interface CardTemplatePlacement {

@@ -26,14 +26,14 @@ import {
   Wallet,
   Youtube,
 } from 'lucide-react';
-import { isQrUnclaimedOrUnassigned } from './qrService';
-import { DynamicQR } from './types/qr';
+import { isQrUnclaimedOrUnassigned } from '../services/qrService';
+import { DynamicQR } from '../types/qr';
 import {
   getButtonRadiusClass,
   hexWithAlpha,
   parseNicheCategoryList,
   resolveSafeCardPalette,
-} from './smartProfileThemes';
+} from '../utils/smartProfileThemes';
 import {
   buildMailtoUrl,
   buildTelUrl,
@@ -42,7 +42,7 @@ import {
   downloadVCard,
   isSafeImageSrc,
   validateUrl,
-} from './validation';
+} from '../utils/validation';
 
 interface SmartCardRendererProps {
   qr: DynamicQR | null | undefined;
@@ -326,200 +326,442 @@ export const SmartCardRenderer: React.FC<SmartCardRendererProps> = ({
     );
   }
 
-  if (qr.mode === 'REDIRECT_URL') {
-    const primaryCheck = validateUrl(qr.redirect.targetUrl, ['https:', 'http:'], true);
-    const fallbackCheck = validateUrl(qr.redirect.fallbackUrl, ['https:', 'http:'], true);
-    const destination =
-      (primaryCheck.valid && primaryCheck.normalized) ||
-      (fallbackCheck.valid && fallbackCheck.normalized) ||
-      '';
+  if (qr.mode === 'REDIRECT_URL' || qr.mode === 'WHATSAPP' || qr.mode === 'UPI_PAYMENT') {
+    const palette = resolveSafeCardPalette(qr.profile);
+    const btnRadiusClass = getButtonRadiusClass(palette.buttonRadius);
+    const cardRadiusClass = palette.buttonRadius === 'sharp' ? 'rounded-2xl' : 'rounded-3xl';
+    const isBoldMood = palette.layoutMood === 'bold';
+    const isMinimalMood = palette.layoutMood === 'minimal';
+    const highlights = qr.profile.nicheHighlights;
+    const categoryItems = parseNicheCategoryList(highlights?.categories);
+    const hasNicheCategoriesOrTimings = Boolean(categoryItems.length > 0 || highlights?.timings);
 
-    return (
-      <div className="min-h-full bg-[#060911] flex flex-col items-center justify-center p-5">
-        <div className="w-full max-w-md bg-[#111827] border border-blue-500/25 rounded-2xl p-7">
-          <div className="flex items-center justify-between mb-6 pb-4 border-b border-slate-800">
-            <div className="flex items-center gap-2 font-display font-bold text-white text-sm">
-              <span className="w-6 h-6 rounded-md bg-gradient-to-br from-[#2563EB] to-[#1D4ED8] text-white flex items-center justify-center text-xs font-extrabold">
-                T
-              </span>
-              TAPZO
-            </div>
-            <span className="font-mono text-xs text-[#60A5FA]">{qr.slug}</span>
-          </div>
+    const isDefaultUntouchedObsidian =
+      (palette.presetId === 'obsidian' || palette.presetId === 'royal-blue') &&
+      !qr.profile.smartTheme?.customMode;
 
-          <h2 className="text-lg font-bold text-white font-display">{qr.title}</h2>
-          <p className="text-sm text-slate-400 mt-1">
-            {isPreviewMode
-              ? 'Dynamic Redirect ready. In a live browser scan, visitors route automatically to the link below.'
-              : 'Your destination link is ready below.'}
-          </p>
+    const headerBadgeBg =
+      palette.headerText === '#0F172A'
+        ? 'rgba(15, 23, 42, 0.06)'
+        : 'rgba(255, 255, 255, 0.1)';
+    const headerBadgeBorder =
+      palette.headerText === '#0F172A'
+        ? 'rgba(15, 23, 42, 0.14)'
+        : 'rgba(255, 255, 255, 0.2)';
 
-          <div className="mt-5 p-3.5 rounded-xl bg-[#060911] border border-slate-800">
-            <div className="text-xs font-medium text-slate-500 mb-1">Live Destination</div>
-            <div className="font-mono text-xs text-slate-200 break-all">
-              {destination || 'No valid URL configured'}
-            </div>
-          </div>
-
-          {destination ? (
-            <a
-              href={destination}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="mt-5 w-full inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-semibold transition-colors"
+    const renderModeHeader = (brandLabel: string, icon: React.ReactNode, heading: string, subtitle: string) => (
+      <>
+        {isBoldMood && (
+          <div className="h-1.5 w-full" style={{ backgroundColor: palette.primaryAccent }} />
+        )}
+        <div
+          className={`px-6 ${isMinimalMood ? 'pt-5 pb-5' : 'pt-6 pb-6'} border-b`}
+          style={{
+            background: isMinimalMood
+              ? palette.headerStart
+              : `linear-gradient(135deg, ${palette.headerStart} 0%, ${palette.headerEnd} 100%)`,
+            borderColor: palette.headerBorder,
+          }}
+        >
+          <div className="flex items-center justify-between gap-2 mb-5">
+            <span
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-display font-bold tracking-wider uppercase"
+              style={{
+                backgroundColor: headerBadgeBg,
+                borderColor: headerBadgeBorder,
+                color: palette.headerText,
+              }}
             >
-              Open Destination Link
-              <ExternalLink className="w-4 h-4" />
-            </a>
-          ) : (
-            <div className="mt-5 p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-2">
-              <ShieldAlert className="w-4 h-4 shrink-0" />
-              Destination URL is missing or uses an unsupported protocol.
-            </div>
-          )}
+              <span
+                className="w-1.5 h-1.5 rounded-full shrink-0"
+                style={{ backgroundColor: palette.primaryAccent }}
+              />
+              {brandLabel}
+            </span>
+            <span className="font-mono text-[11px] truncate" style={{ color: palette.headerSubtext }}>
+              {qr.slug}
+            </span>
+          </div>
 
-          {fallbackCheck.valid &&
-            fallbackCheck.normalized &&
-            primaryCheck.normalized !== fallbackCheck.normalized && (
-              <a
-                href={fallbackCheck.normalized}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="mt-2.5 w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-slate-700 hover:bg-slate-800 text-slate-300 text-xs font-medium transition-colors"
+          <div className="flex items-start gap-3.5">
+            <div
+              className={`w-11 h-11 ${
+                palette.buttonRadius === 'pill'
+                  ? 'rounded-full'
+                  : palette.buttonRadius === 'sharp'
+                    ? 'rounded-lg'
+                    : 'rounded-xl'
+              } border flex items-center justify-center shrink-0`}
+              style={{
+                backgroundColor:
+                  palette.headerText === '#0F172A'
+                    ? hexWithAlpha(palette.primaryAccent, 0.12)
+                    : 'rgba(15, 23, 42, 0.45)',
+                borderColor: hexWithAlpha(palette.primaryAccent, 0.45),
+                color: palette.headerText === '#0F172A' ? palette.primaryAccent : '#FFFFFF',
+              }}
+            >
+              {icon}
+            </div>
+            <div className="min-w-0">
+              <h2
+                className={`${isBoldMood ? 'text-xl tracking-tight' : 'text-lg'} font-bold font-display leading-snug break-words`}
+                style={{ color: palette.headerText }}
               >
-                Open Fallback Link
-                <ArrowUpRight className="w-3.5 h-3.5" />
-              </a>
+                {heading}
+              </h2>
+              <p className="text-xs mt-1 leading-relaxed" style={{ color: palette.headerSubtext }}>
+                {highlights?.tagline || subtitle}
+              </p>
+            </div>
+          </div>
+        </div>
+      </>
+    );
+
+    const renderOptionalOffer = highlights?.offerOrHighlight ? (
+      <div
+        className={`px-3.5 py-2.5 ${btnRadiusClass} border flex items-start gap-2 text-xs font-medium leading-snug`}
+        style={{
+          backgroundColor: palette.highlightBg,
+          borderColor: palette.highlightBorder,
+          color: palette.highlightText,
+        }}
+      >
+        <Sparkles className="w-4 h-4 shrink-0 mt-0.5" style={{ color: palette.primaryAccent }} />
+        <span>{highlights.offerOrHighlight}</span>
+      </div>
+    ) : null;
+
+    const renderOptionalNicheFooter = hasNicheCategoriesOrTimings ? (
+      <div className="space-y-3 pt-1">
+        {categoryItems.length > 0 && (
+          <div className="space-y-2">
+            <div
+              className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider"
+              style={{ color: palette.mutedText }}
+            >
+              <Tag className="w-3 h-3" style={{ color: palette.primaryAccent }} />
+              {palette.sectionHeading}
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              {categoryItems.map((item, idx) => (
+                <div
+                  key={`${item}-${idx}`}
+                  className="px-3 py-2 rounded-lg border text-xs font-medium truncate"
+                  style={{
+                    backgroundColor: palette.tileBg,
+                    borderColor: palette.tileBorder,
+                    color: palette.tileText,
+                  }}
+                  title={item}
+                >
+                  {item}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {highlights?.timings && (
+          <div
+            className="flex items-center gap-2 text-xs px-3 py-2 rounded-lg border"
+            style={{
+              backgroundColor: palette.tileBg,
+              borderColor: palette.tileBorder,
+              color: palette.tileText,
+            }}
+          >
+            <Clock className="w-3.5 h-3.5 shrink-0" style={{ color: palette.primaryAccent }} />
+            <span className="truncate">{highlights.timings}</span>
+          </div>
+        )}
+      </div>
+    ) : null;
+
+    if (qr.mode === 'REDIRECT_URL') {
+      const primaryCheck = validateUrl(qr.redirect.targetUrl, ['https:', 'http:'], true);
+      const fallbackCheck = validateUrl(qr.redirect.fallbackUrl, ['https:', 'http:'], true);
+      const destination =
+        (primaryCheck.valid && primaryCheck.normalized) ||
+        (fallbackCheck.valid && fallbackCheck.normalized) ||
+        '';
+
+      return (
+        <div
+          className="min-h-full flex flex-col items-center justify-center py-4 px-3 sm:py-8 sm:px-4 transition-colors"
+          style={{ backgroundColor: palette.pageBackground }}
+        >
+          <div
+            className={`w-full max-w-[420px] ${cardRadiusClass} overflow-hidden shadow-2xl border`}
+            style={{
+              backgroundColor: palette.cardSurface,
+              borderColor: palette.cardBorder,
+              color: palette.bodyText,
+            }}
+          >
+            {renderModeHeader(
+              'TAPZO',
+              <ExternalLink className="w-5 h-5" />,
+              qr.title,
+              isPreviewMode
+                ? 'Dynamic Redirect ready. Visitors route automatically on live scan.'
+                : 'Your destination link is ready below.'
             )}
-        </div>
-        {footerActions && <div className="w-full max-w-md mt-4">{footerActions}</div>}
-      </div>
-    );
-  }
 
-  if (qr.mode === 'WHATSAPP') {
-    const waUrl = buildWhatsAppUrl(qr.whatsapp.phone, qr.whatsapp.message);
-    return (
-      <div className="min-h-full bg-[#060911] flex flex-col items-center justify-center p-5">
-        <div className="w-full max-w-md bg-[#111827] border border-blue-500/25 rounded-2xl p-7">
-          <div className="flex items-center justify-between mb-6 pb-4 border-b border-slate-800">
-            <div className="flex items-center gap-2 font-display font-bold text-white text-sm">
-              <span className="w-6 h-6 rounded-md bg-gradient-to-br from-[#2563EB] to-[#1D4ED8] text-white flex items-center justify-center text-xs font-extrabold">
-                T
-              </span>
-              TAPZO
-            </div>
-            <span className="font-mono text-xs text-[#60A5FA]">{qr.slug}</span>
-          </div>
+            <div className="p-6 space-y-4">
+              {renderOptionalOffer}
 
-          <div className="w-11 h-11 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center mb-4">
-            <MessageCircle className="w-5 h-5" />
-          </div>
-          <h2 className="text-lg font-bold text-white font-display">{qr.title}</h2>
-          <p className="text-sm text-slate-400 mt-1">
-            WhatsApp Direct Chat ·{' '}
-            <span className="font-mono text-slate-200">{qr.whatsapp.phone || 'Not set'}</span>
-          </p>
-
-          {qr.whatsapp.message && (
-            <div className="mt-4 p-3.5 rounded-xl bg-[#060911] border border-slate-800 text-xs text-slate-300 leading-relaxed">
-              <div className="text-slate-500 font-medium mb-1">Pre-filled Message</div>
-              “{qr.whatsapp.message}”
-            </div>
-          )}
-
-          {waUrl ? (
-            <a
-              href={waUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="mt-5 w-full inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold transition-colors"
-            >
-              Continue to WhatsApp Chat
-              <ArrowUpRight className="w-4 h-4" />
-            </a>
-          ) : (
-            <div className="mt-5 p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs">
-              Configure a valid WhatsApp phone number to activate this chat link.
-            </div>
-          )}
-        </div>
-        {footerActions && <div className="w-full max-w-md mt-4">{footerActions}</div>}
-      </div>
-    );
-  }
-
-  if (qr.mode === 'UPI_PAYMENT') {
-    const upiUrl = buildUpiUrl(qr.upi.upiId, qr.upi.payeeName, qr.upi.amount, qr.upi.note);
-    return (
-      <div className="min-h-full bg-[#060911] flex flex-col items-center justify-center p-5">
-        <div className="w-full max-w-md bg-[#111827] border border-blue-500/25 rounded-2xl p-7">
-          <div className="flex items-center justify-between mb-6 pb-4 border-b border-slate-800">
-            <div className="flex items-center gap-2 font-display font-bold text-white text-sm">
-              <span className="w-6 h-6 rounded-md bg-gradient-to-br from-[#2563EB] to-[#1D4ED8] text-white flex items-center justify-center text-xs font-extrabold">
-                T
-              </span>
-              TAPZO Pay
-            </div>
-            <span className="font-mono text-xs text-[#60A5FA]">{qr.slug}</span>
-          </div>
-
-          <div className="w-11 h-11 rounded-xl bg-[#2563EB]/15 border border-blue-500/30 text-[#60A5FA] flex items-center justify-center mb-4">
-            <Wallet className="w-5 h-5" />
-          </div>
-
-          <h2 className="text-lg font-bold text-white font-display">
-            {qr.upi.payeeName || qr.title}
-          </h2>
-          <p className="text-sm text-slate-400 mt-1">Instant UPI Payment Link</p>
-
-          <div className="mt-4 p-4 rounded-xl bg-[#060911] border border-slate-800 space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs text-slate-500">UPI ID</span>
-              <button
-                type="button"
-                onClick={() => handleCopy('upi', qr.upi.upiId)}
-                className="inline-flex items-center gap-1.5 font-mono text-xs font-medium text-slate-200 hover:text-[#60A5FA] cursor-pointer"
+              <div
+                className="p-3.5 rounded-xl border"
+                style={{
+                  backgroundColor: palette.tileBg,
+                  borderColor: palette.tileBorder,
+                }}
               >
-                {qr.upi.upiId || 'Not configured'}
-                {copiedKey === 'upi' ? (
-                  <Check className="w-3.5 h-3.5 text-emerald-400" />
-                ) : (
-                  <Copy className="w-3.5 h-3.5 text-slate-500" />
+                <div className="text-[11px] font-medium mb-1" style={{ color: palette.mutedText }}>
+                  Live Destination
+                </div>
+                <div
+                  className="font-mono text-xs break-all"
+                  style={{ color: palette.tileText }}
+                >
+                  {destination || 'No valid URL configured'}
+                </div>
+              </div>
+
+              {destination ? (
+                <a
+                  href={destination}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className={`w-full min-h-[46px] inline-flex items-center justify-center gap-2 px-4 py-3 ${btnRadiusClass} text-sm font-semibold border transition-opacity hover:opacity-95 shadow-md`}
+                  style={{
+                    backgroundColor: palette.primaryButtonBg,
+                    color: palette.primaryButtonText,
+                    borderColor: palette.primaryButtonBorder,
+                  }}
+                >
+                  {highlights?.ctaLabel?.trim() || 'Open Destination Link'}
+                  <ExternalLink className="w-4 h-4" />
+                </a>
+              ) : (
+                <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-2">
+                  <ShieldAlert className="w-4 h-4 shrink-0" />
+                  Destination URL is missing or uses an unsupported protocol.
+                </div>
+              )}
+
+              {fallbackCheck.valid &&
+                fallbackCheck.normalized &&
+                primaryCheck.normalized !== fallbackCheck.normalized && (
+                  <a
+                    href={fallbackCheck.normalized}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className={`w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 ${btnRadiusClass} border text-xs font-medium transition-opacity hover:opacity-90`}
+                    style={{
+                      backgroundColor: palette.tileBg,
+                      borderColor: palette.tileBorder,
+                      color: palette.tileText,
+                    }}
+                  >
+                    Open Fallback Link
+                    <ArrowUpRight className="w-3.5 h-3.5" />
+                  </a>
                 )}
-              </button>
+
+              {renderOptionalNicheFooter}
             </div>
-            {qr.upi.amount && (
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-slate-500">Amount</span>
-                <span className="font-mono font-semibold text-white tabular-nums">
-                  ₹{Number(qr.upi.amount).toFixed(2)}
+          </div>
+          {footerActions && <div className="w-full max-w-[420px] mt-4">{footerActions}</div>}
+        </div>
+      );
+    }
+
+    if (qr.mode === 'WHATSAPP') {
+      const waUrl = buildWhatsAppUrl(qr.whatsapp.phone, qr.whatsapp.message);
+      const waBtnBg = isDefaultUntouchedObsidian ? '#059669' : palette.primaryButtonBg;
+      const waBtnText = isDefaultUntouchedObsidian ? '#FFFFFF' : palette.primaryButtonText;
+      const waBtnBorder = isDefaultUntouchedObsidian ? '#059669' : palette.primaryButtonBorder;
+
+      return (
+        <div
+          className="min-h-full flex flex-col items-center justify-center py-4 px-3 sm:py-8 sm:px-4 transition-colors"
+          style={{ backgroundColor: palette.pageBackground }}
+        >
+          <div
+            className={`w-full max-w-[420px] ${cardRadiusClass} overflow-hidden shadow-2xl border`}
+            style={{
+              backgroundColor: palette.cardSurface,
+              borderColor: palette.cardBorder,
+              color: palette.bodyText,
+            }}
+          >
+            {renderModeHeader(
+              'TAPZO',
+              <MessageCircle className="w-5 h-5" />,
+              qr.title,
+              `WhatsApp Direct Chat · ${qr.whatsapp.phone || 'Not set'}`
+            )}
+
+            <div className="p-6 space-y-4">
+              {renderOptionalOffer}
+
+              <div
+                className="p-3.5 rounded-xl border flex items-center justify-between gap-2"
+                style={{
+                  backgroundColor: palette.tileBg,
+                  borderColor: palette.tileBorder,
+                }}
+              >
+                <span className="text-xs" style={{ color: palette.mutedText }}>
+                  WhatsApp Number
+                </span>
+                <span className="font-mono text-xs font-medium" style={{ color: palette.tileText }}>
+                  {qr.whatsapp.phone || 'Not set'}
                 </span>
               </div>
-            )}
-            {qr.upi.note && (
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-slate-500">Note</span>
-                <span className="text-slate-300">{qr.upi.note}</span>
+
+              {qr.whatsapp.message && (
+                <div
+                  className="p-3.5 rounded-xl border text-xs leading-relaxed"
+                  style={{
+                    backgroundColor: palette.tileBg,
+                    borderColor: palette.tileBorder,
+                    color: palette.tileText,
+                  }}
+                >
+                  <div className="font-medium mb-1" style={{ color: palette.mutedText }}>
+                    Pre-filled Message
+                  </div>
+                  “{qr.whatsapp.message}”
+                </div>
+              )}
+
+              {waUrl ? (
+                <a
+                  href={waUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className={`w-full min-h-[46px] inline-flex items-center justify-center gap-2 px-4 py-3 ${btnRadiusClass} text-sm font-semibold border transition-opacity hover:opacity-95 shadow-md`}
+                  style={{
+                    backgroundColor: waBtnBg,
+                    color: waBtnText,
+                    borderColor: waBtnBorder,
+                  }}
+                >
+                  {highlights?.ctaLabel?.trim() || 'Continue to WhatsApp Chat'}
+                  <ArrowUpRight className="w-4 h-4" />
+                </a>
+              ) : (
+                <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs">
+                  Configure a valid WhatsApp phone number to activate this chat link.
+                </div>
+              )}
+
+              {renderOptionalNicheFooter}
+            </div>
+          </div>
+          {footerActions && <div className="w-full max-w-[420px] mt-4">{footerActions}</div>}
+        </div>
+      );
+    }
+
+    // UPI_PAYMENT
+    const upiUrl = buildUpiUrl(qr.upi.upiId, qr.upi.payeeName, qr.upi.amount, qr.upi.note);
+    return (
+      <div
+        className="min-h-full flex flex-col items-center justify-center py-4 px-3 sm:py-8 sm:px-4 transition-colors"
+        style={{ backgroundColor: palette.pageBackground }}
+      >
+        <div
+          className={`w-full max-w-[420px] ${cardRadiusClass} overflow-hidden shadow-2xl border`}
+          style={{
+            backgroundColor: palette.cardSurface,
+            borderColor: palette.cardBorder,
+            color: palette.bodyText,
+          }}
+        >
+          {renderModeHeader(
+            'TAPZO Pay',
+            <Wallet className="w-5 h-5" />,
+            qr.upi.payeeName || qr.title,
+            'Instant UPI Payment Link'
+          )}
+
+          <div className="p-6 space-y-4">
+            {renderOptionalOffer}
+
+            <div
+              className="p-4 rounded-xl border space-y-2.5"
+              style={{
+                backgroundColor: palette.tileBg,
+                borderColor: palette.tileBorder,
+              }}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs" style={{ color: palette.mutedText }}>
+                  UPI ID
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handleCopy('upi', qr.upi.upiId)}
+                  className="inline-flex items-center gap-1.5 font-mono text-xs font-medium cursor-pointer hover:opacity-80"
+                  style={{ color: palette.tileText }}
+                >
+                  {qr.upi.upiId || 'Not configured'}
+                  {copiedKey === 'upi' ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-500" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" style={{ color: palette.mutedText }} />
+                  )}
+                </button>
+              </div>
+              {qr.upi.amount && (
+                <div className="flex items-center justify-between text-xs">
+                  <span style={{ color: palette.mutedText }}>Amount</span>
+                  <span
+                    className="font-mono font-semibold tabular-nums"
+                    style={{ color: palette.tileText }}
+                  >
+                    ₹{Number(qr.upi.amount).toFixed(2)}
+                  </span>
+                </div>
+              )}
+              {qr.upi.note && (
+                <div className="flex items-center justify-between text-xs gap-2">
+                  <span style={{ color: palette.mutedText }}>Note</span>
+                  <span className="text-right" style={{ color: palette.tileText }}>
+                    {qr.upi.note}
+                  </span>
+                </div>
+              )}
+            </div>
+
+            {upiUrl ? (
+              <a
+                href={upiUrl}
+                className={`w-full min-h-[46px] inline-flex items-center justify-center gap-2 px-4 py-3 ${btnRadiusClass} text-sm font-semibold border transition-opacity hover:opacity-95 shadow-md`}
+                style={{
+                  backgroundColor: palette.primaryButtonBg,
+                  color: palette.primaryButtonText,
+                  borderColor: palette.primaryButtonBorder,
+                }}
+              >
+                {highlights?.ctaLabel?.trim() || 'Pay with UPI App'}
+                <ArrowUpRight className="w-4 h-4" />
+              </a>
+            ) : (
+              <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs">
+                Enter a valid UPI ID (e.g. name@okaxis) to enable UPI payments.
               </div>
             )}
-          </div>
 
-          {upiUrl ? (
-            <a
-              href={upiUrl}
-              className="mt-5 w-full inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-semibold transition-colors"
-            >
-              Pay with UPI App
-              <ArrowUpRight className="w-4 h-4" />
-            </a>
-          ) : (
-            <div className="mt-5 p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs">
-              Enter a valid UPI ID (e.g. name@okaxis) to enable UPI payments.
-            </div>
-          )}
+            {renderOptionalNicheFooter}
+          </div>
         </div>
-        {footerActions && <div className="w-full max-w-md mt-4">{footerActions}</div>}
+        {footerActions && <div className="w-full max-w-[420px] mt-4">{footerActions}</div>}
       </div>
     );
   }

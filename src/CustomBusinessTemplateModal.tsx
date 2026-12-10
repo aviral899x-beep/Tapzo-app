@@ -16,12 +16,13 @@ import {
   BusinessCardShape,
   BusinessCardSide,
   CustomBusinessCardTemplate,
-} from './types/qr';
+} from '../types/qr';
 import {
   DEFAULT_BUSINESS_CARD_FORM,
   renderBusinessCardToDataUrl,
-} from './businessCardTemplates';
-import { readAndOptimizeCardImage } from './businessCardTemplateStorage';
+} from '../utils/businessCardTemplates';
+import { readAndOptimizeCardImage } from '../utils/businessCardTemplateStorage';
+import { HexColorControl } from './HexColorControl';
 
 interface CustomBusinessTemplateModalProps {
   initialTemplate?: CustomBusinessCardTemplate | null;
@@ -392,31 +393,31 @@ export const CustomBusinessTemplateModal: React.FC<CustomBusinessTemplateModalPr
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 items-center">
-                <label className="text-[11px] text-slate-300 flex items-center gap-2">
-                  <input
-                    type="color"
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-start">
+                <div>
+                  <span className="block text-[11px] text-slate-300 mb-1">QR Ink</span>
+                  <HexColorControl
                     value={draft.qrFgColor}
-                    onChange={(e) =>
-                      setDraft((prev) => ({ ...prev, qrFgColor: e.target.value }))
-                    }
-                    className="w-7 h-7 rounded border border-slate-700 bg-transparent cursor-pointer"
+                    fallbackColor="#0B0F17"
+                    ariaLabel="QR Ink"
+                    compact
+                    onChange={(hex) => setDraft((prev) => ({ ...prev, qrFgColor: hex }))}
                   />
-                  <span>QR Ink</span>
-                </label>
+                </div>
 
-                <label className="text-[11px] text-slate-300 flex items-center gap-2">
-                  <input
-                    type="color"
+                <div>
+                  <span className="block text-[11px] text-slate-300 mb-1">QR Pad</span>
+                  <HexColorControl
                     value={draft.qrBgColor}
-                    onChange={(e) =>
-                      setDraft((prev) => ({ ...prev, qrBgColor: e.target.value }))
-                    }
-                    className="w-7 h-7 rounded border border-slate-700 bg-transparent cursor-pointer"
+                    fallbackColor="#FFFFFF"
+                    ariaLabel="QR Pad"
+                    compact
+                    onChange={(hex) => setDraft((prev) => ({ ...prev, qrBgColor: hex }))}
                   />
-                  <span>QR Pad</span>
-                </label>
+                </div>
+              </div>
 
+              <div className="flex flex-wrap items-center gap-4 pt-1">
                 <label className="text-[11px] text-slate-300 flex items-center gap-2 cursor-pointer">
                   <input
                     type="checkbox"
@@ -496,17 +497,16 @@ export const CustomBusinessTemplateModal: React.FC<CustomBusinessTemplateModalPr
                       className="w-full accent-[#2563EB]"
                     />
                   </div>
-                  <label className="text-[11px] text-slate-300 flex items-center gap-2">
-                    <input
-                      type="color"
+                  <div>
+                    <span className="block text-[11px] text-slate-400 mb-1">Text Color</span>
+                    <HexColorControl
                       value={draft.textColor}
-                      onChange={(e) =>
-                        setDraft((prev) => ({ ...prev, textColor: e.target.value }))
-                      }
-                      className="w-7 h-7 rounded border border-slate-700 bg-transparent cursor-pointer"
+                      fallbackColor="#0F172A"
+                      ariaLabel="Text Color"
+                      compact
+                      onChange={(hex) => setDraft((prev) => ({ ...prev, textColor: hex }))}
                     />
-                    <span>Text Color</span>
-                  </label>
+                  </div>
                   <select
                     value={draft.textAlign}
                     onChange={(e) =>

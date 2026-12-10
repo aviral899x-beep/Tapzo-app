@@ -29,19 +29,19 @@ import {
   UpiData,
   WhatsAppApiSettings,
   WhatsAppData,
-} from './types/qr';
+} from '../types/qr';
 import {
   normalizeCardTheme,
   sanitizeNicheHighlights,
   sanitizeSmartProfileThemeConfig,
-} from './smartProfileThemes';
-import { dispatchBrowserPushNotification, getTierLabel } from './notifications';
+} from '../utils/smartProfileThemes';
+import { dispatchBrowserPushNotification, getTierLabel } from '../utils/notifications';
 import {
   generatePinSalt,
   hashFourDigitPin,
   isValidFourDigitPin,
   verifyFourDigitPin,
-} from './pinAuth';
+} from '../utils/pinAuth';
 import {
   addDaysIso,
   addMonthsIso,
@@ -58,7 +58,7 @@ import {
   normalizeRenewalPricing,
   normalizeUtrNumber,
   renderExpiryAlertMessage,
-} from './subscription';
+} from '../utils/subscription';
 import {
   buildUpiUrl,
   buildWhatsAppUrl,
@@ -71,7 +71,7 @@ import {
   validateAnySafeProtocolUrl,
   validateCustomBaseDomain,
   validateUrl,
-} from './validation';
+} from '../utils/validation';
 import { supabase } from './supabaseClient';
 
 const LOCAL_PREF_KEYS = {
@@ -163,6 +163,9 @@ interface TapzoStyleMeta {
   whatsapp?: WhatsAppData;
   upi?: UpiData;
   redirect?: RedirectData;
+  cardTheme?: CardTheme;
+  smartTheme?: SmartProfileThemeConfig;
+  nicheHighlights?: SmartProfileNicheHighlights;
 }
 
 export const DEFAULT_NOTIFICATION_SETTINGS: NotificationSettings = {
@@ -549,6 +552,28 @@ function buildDestinationUrlForDb(qr: {
   }
 }
 
+function extractSanitizedThemeMeta(input?: {
+  cardTheme?: CardTheme;
+  smartTheme?: Partial<SmartProfileThemeConfig>;
+  nicheHighlights?: Partial<SmartProfileNicheHighlights>;
+}): {
+  cardTheme?: CardTheme;
+  smartTheme?: SmartProfileThemeConfig;
+  nicheHighlights?: SmartProfileNicheHighlights;
+} {
+  if (!input) return {};
+  const cardTheme = input.smartTheme?.presetId || input.cardTheme
+    ? normalizeCardTheme(input.smartTheme?.presetId || input.cardTheme || 'obsidian')
+    : undefined;
+  const smartTheme = sanitizeSmartProfileThemeConfig(input.smartTheme, cardTheme || 'obsidian');
+  const nicheHighlights = sanitizeNicheHighlights(input.nicheHighlights);
+  return {
+    ...(cardTheme ? { cardTheme } : {}),
+    ...(smartTheme ? { smartTheme } : {}),
+    ...(nicheHighlights ? { nicheHighlights } : {}),
+  };
+}
+
 function buildDbStylePayload(
   customization: QRCustomization,
   meta: TapzoStyleMeta
@@ -645,7 +670,30 @@ function hydrateQrRow(
     row.fallback_url || ''
   );
 
-  const profile = hydrateSmartProfileRow(profileRow);
+  const rawProfile = hydrateSmartProfileRow(profileRow);
+  const metaTheme = extractSanitizedThemeMeta(meta);
+  const hasExplicitSmartProfileTheme = Boolean(
+    profileRow &&
+      (rawProfile.smartTheme ||
+        (rawProfile.cardTheme && rawProfile.cardTheme !== 'obsidian') ||
+        rawProfile.nicheHighlights)
+  );
+  const resolvedThemeCardTheme = hasExplicitSmartProfileTheme
+    ? rawProfile.cardTheme
+    : metaTheme.cardTheme || rawProfile.cardTheme || 'obsidian';
+  const resolvedThemeConfig = hasExplicitSmartProfileTheme
+    ? rawProfile.smartTheme
+    : metaTheme.smartTheme || rawProfile.smartTheme;
+  const resolvedHighlights = hasExplicitSmartProfileTheme
+    ? rawProfile.nicheHighlights || metaTheme.nicheHighlights
+    : metaTheme.nicheHighlights || rawProfile.nicheHighlights;
+
+  const profile: SmartProfileData = {
+    ...rawProfile,
+    cardTheme: resolvedThemeCardTheme,
+    ...(resolvedThemeConfig ? { smartTheme: resolvedThemeConfig } : {}),
+    ...(resolvedHighlights ? { nicheHighlights: resolvedHighlights } : {}),
+  };
   const rawRedirectTarget =
     row.mode === 'REDIRECT_URL'
       ? row.destination_url || meta?.redirect?.targetUrl || ''
@@ -1490,6 +1538,7 @@ export const qrService = {
         ? input.expiresAt || addMonthsIso(activatedAt || now, validityMonths || 6)
         : undefined;
 
+    const effectiveThemeMeta = extractSanitizedThemeMeta(input.profile);
     const stylePayload = buildDbStylePayload(normalizedCustom, {
       priorityTier: input.priorityTier || 'STANDARD',
       assigned,
@@ -1505,6 +1554,7 @@ export const qrService = {
       whatsapp: effectiveWhatsapp,
       upi: effectiveUpi,
       redirect: effectiveRedirect,
+      ...effectiveThemeMeta,
     });
 
     const { data: insertedRow, error: insertErr } = await supabase
@@ -1660,6 +1710,7 @@ export const qrService = {
     const nextClientSignIn = patch.clientSignIn ?? currentHydrated.clientSignIn;
     const nextRenewalRequests = patch.renewalRequests ?? currentHydrated.renewalRequests;
 
+    const nextThemeMeta = extractSanitizedThemeMeta(nextProfile);
     const stylePayload = buildDbStylePayload(nextCustomization, {
       priorityTier: nextPriorityTier,
       assigned: effectiveAssigned,
@@ -1675,6 +1726,7 @@ export const qrService = {
       whatsapp: nextIsClaimed ? nextWhatsapp : { phone: '', message: '' },
       upi: nextIsClaimed ? nextUpi : { upiId: '', payeeName: '', amount: '', note: '' },
       redirect: nextIsClaimed ? nextRedirect : { targetUrl: '', fallbackUrl: '' },
+      ...nextThemeMeta,
     });
 
     const { data: updatedRow, error: updateErr } = await supabase
@@ -2102,6 +2154,29 @@ export const qrService = {
           }
         : undefined;
 
+    const claimThemeSource =
+      payload.mode === 'SMART_PROFILE' && nextProfile
+        ? {
+            cardTheme: nextProfile.cardTheme,
+            smartTheme: nextProfile.smartTheme,
+            nicheHighlights: nextProfile.nicheHighlights,
+          }
+        : payload.mode !== 'SMART_PROFILE'
+          ? {
+              cardTheme:
+                payload.smartTheme?.presetId ||
+                payload.cardTheme ||
+                hydrated.profile.cardTheme ||
+                'obsidian',
+              smartTheme: payload.smartTheme ?? hydrated.profile.smartTheme,
+              nicheHighlights:
+                payload.nicheHighlights !== undefined
+                  ? payload.nicheHighlights
+                  : hydrated.profile.nicheHighlights,
+            }
+          : undefined;
+    const claimThemeMeta = extractSanitizedThemeMeta(claimThemeSource);
+
     const stylePayload = buildDbStylePayload(hydrated.customization, {
       ...meta,
       priorityTier: hydrated.priorityTier || 'STANDARD',
@@ -2117,6 +2192,7 @@ export const qrService = {
       redirect: nextRedirect,
       whatsapp: nextWhatsapp,
       upi: nextUpi,
+      ...claimThemeMeta,
     });
 
     const updatePayload = {
@@ -3771,13 +3847,41 @@ export const qrService = {
     const existingMeta = (styleObj._tapzo as TapzoStyleMeta | undefined) || {};
     const now = new Date().toISOString();
 
+    const editThemeSource =
+      payload.mode === 'SMART_PROFILE' && nextProfile
+        ? {
+            cardTheme: nextProfile.cardTheme,
+            smartTheme: nextProfile.smartTheme,
+            nicheHighlights: nextProfile.nicheHighlights,
+          }
+        : payload.mode !== 'SMART_PROFILE'
+          ? {
+              cardTheme:
+                payload.smartTheme?.presetId ||
+                payload.cardTheme ||
+                hydrated.profile.cardTheme ||
+                'obsidian',
+              smartTheme: payload.smartTheme ?? hydrated.profile.smartTheme,
+              nicheHighlights:
+                payload.nicheHighlights !== undefined
+                  ? payload.nicheHighlights
+                  : hydrated.profile.nicheHighlights,
+            }
+          : undefined;
+    const editThemeMeta = extractSanitizedThemeMeta(editThemeSource);
+    const cleanedBaseMeta: TapzoStyleMeta = { ...existingMeta };
+    delete cleanedBaseMeta.cardTheme;
+    delete cleanedBaseMeta.smartTheme;
+    delete cleanedBaseMeta.nicheHighlights;
+
     const stylePayload = buildDbStylePayload(hydrated.customization, {
-      ...existingMeta,
+      ...cleanedBaseMeta,
       assigned: true,
       isClaimed: true,
       redirect: nextRedirect,
       whatsapp: nextWhatsapp,
       upi: nextUpi,
+      ...editThemeMeta,
     });
 
     const { error: updateErr } = await supabase

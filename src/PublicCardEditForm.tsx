@@ -28,7 +28,7 @@ import {
   PublicClaimPayload,
   SmartProfileNicheHighlights,
   SmartProfileThemeConfig,
-} from './types/qr';
+} from '../types/qr';
 import { SmartCardRenderer } from './SmartCardRenderer';
 import { SmartThemeCustomizer } from './SmartThemeCustomizer';
 import {
@@ -39,7 +39,7 @@ import {
   isValidUpiId,
   normalizePhoneNumber,
   validateUrl,
-} from './validation';
+} from '../utils/validation';
 
 interface PublicCardEditFormProps {
   qr: DynamicQR;
@@ -112,19 +112,41 @@ export const PublicCardEditForm: React.FC<PublicCardEditFormProps> = ({
   const [isSaving, setIsSaving] = useState(false);
   const [showLivePreview, setShowLivePreview] = useState(false);
 
-  const previewQr = useMemo<DynamicQR>(
-    () => ({
+  const previewQr = useMemo<DynamicQR>(() => {
+    const resolvedTitle =
+      qr.mode === 'REDIRECT_URL'
+        ? redirectTitle.trim() || qr.title
+        : qr.mode === 'WHATSAPP'
+          ? waName.trim() || qr.title
+          : qr.mode === 'UPI_PAYMENT'
+            ? upiName.trim() || qr.title
+            : profileForm.fullName.trim() || qr.title;
+
+    return {
       ...qr,
       isClaimed: true,
       assigned: true,
-      clientName: profileForm.fullName.trim() || qr.clientName,
+      title: resolvedTitle,
+      clientName: resolvedTitle || qr.clientName,
       profile: {
         ...qr.profile,
         ...profileForm,
       },
-    }),
-    [qr, profileForm]
-  );
+      redirect: {
+        ...qr.redirect,
+        targetUrl: redirectUrl.trim() || qr.redirect.targetUrl,
+      },
+      whatsapp: {
+        ...qr.whatsapp,
+        phone: waNumber.trim() || qr.whatsapp.phone,
+      },
+      upi: {
+        ...qr.upi,
+        payeeName: upiName.trim() || qr.upi.payeeName,
+        upiId: upiIdInput.trim() || qr.upi.upiId,
+      },
+    };
+  }, [qr, profileForm, redirectTitle, redirectUrl, waName, waNumber, upiName, upiIdInput]);
 
   const clearFieldError = (key: string) => {
     setFieldErrors((prev) => {
@@ -353,6 +375,9 @@ export const PublicCardEditForm: React.FC<PublicCardEditFormProps> = ({
           mode: 'REDIRECT_URL',
           title: cleanTitle,
           websiteUrl: urlCheck.normalized,
+          cardTheme: profileForm.cardTheme,
+          smartTheme: profileForm.smartTheme,
+          nicheHighlights: profileForm.nicheHighlights,
         };
       }
     } else if (qr.mode === 'WHATSAPP') {
@@ -375,6 +400,9 @@ export const PublicCardEditForm: React.FC<PublicCardEditFormProps> = ({
           mode: 'WHATSAPP',
           name: cleanName,
           whatsappNumber: normalizedWa,
+          cardTheme: profileForm.cardTheme,
+          smartTheme: profileForm.smartTheme,
+          nicheHighlights: profileForm.nicheHighlights,
         };
       }
     } else {
@@ -395,6 +423,9 @@ export const PublicCardEditForm: React.FC<PublicCardEditFormProps> = ({
           mode: 'UPI_PAYMENT',
           name: cleanName,
           upiId: cleanUpi,
+          cardTheme: profileForm.cardTheme,
+          smartTheme: profileForm.smartTheme,
+          nicheHighlights: profileForm.nicheHighlights,
         };
       }
     }
@@ -837,38 +868,6 @@ export const PublicCardEditForm: React.FC<PublicCardEditFormProps> = ({
               <p className="mt-1 text-xs text-rose-400">{fieldErrors.googleMaps}</p>
             )}
           </div>
-
-          <SmartThemeCustomizer
-            cardTheme={profileForm.cardTheme}
-            smartTheme={profileForm.smartTheme}
-            nicheHighlights={profileForm.nicheHighlights}
-            compact
-            onChange={({ cardTheme, smartTheme, nicheHighlights }) =>
-              setProfileForm((prev) => ({
-                ...prev,
-                cardTheme,
-                smartTheme,
-                nicheHighlights,
-              }))
-            }
-          />
-
-          <div className="space-y-2.5">
-            <button
-              type="button"
-              onClick={() => setShowLivePreview((prev) => !prev)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-700 hover:border-blue-500/45 bg-[#060911] text-xs font-medium text-[#60A5FA] hover:text-white cursor-pointer"
-            >
-              <Eye className="w-3.5 h-3.5" />
-              {showLivePreview ? 'Hide Live Card Preview' : 'Preview Card Appearance'}
-            </button>
-
-            {showLivePreview && (
-              <div className="rounded-2xl border border-slate-800 overflow-hidden max-h-[540px] overflow-y-auto">
-                <SmartCardRenderer qr={previewQr} slug={qr.slug} isPreviewMode />
-              </div>
-            )}
-          </div>
         </div>
       )}
 
@@ -1074,6 +1073,39 @@ export const PublicCardEditForm: React.FC<PublicCardEditFormProps> = ({
           </div>
         </div>
       )}
+
+      <SmartThemeCustomizer
+        mode={qr.mode}
+        cardTheme={profileForm.cardTheme}
+        smartTheme={profileForm.smartTheme}
+        nicheHighlights={profileForm.nicheHighlights}
+        compact
+        onChange={({ cardTheme, smartTheme, nicheHighlights }) =>
+          setProfileForm((prev) => ({
+            ...prev,
+            cardTheme,
+            smartTheme,
+            nicheHighlights,
+          }))
+        }
+      />
+
+      <div className="space-y-2.5">
+        <button
+          type="button"
+          onClick={() => setShowLivePreview((prev) => !prev)}
+          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-700 hover:border-blue-500/45 bg-[#060911] text-xs font-medium text-[#60A5FA] hover:text-white cursor-pointer"
+        >
+          <Eye className="w-3.5 h-3.5" />
+          {showLivePreview ? 'Hide Live Card Preview' : 'Preview Card Appearance'}
+        </button>
+
+        {showLivePreview && (
+          <div className="rounded-2xl border border-slate-800 overflow-hidden max-h-[540px] overflow-y-auto">
+            <SmartCardRenderer qr={previewQr} slug={qr.slug} isPreviewMode />
+          </div>
+        )}
+      </div>
 
       {formError && (
         <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/35 text-rose-300 text-xs flex items-start gap-2">

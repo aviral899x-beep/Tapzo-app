@@ -15,11 +15,11 @@ import {
   UserCheck,
   Wallet,
 } from 'lucide-react';
-import { InteractiveQRPreview } from './InteractiveQRPreview';
-import { PublicDomainWarningBanner } from './PublicDomainWarningBanner';
-import { SlugReferenceSheet } from './SlugReferenceSheet';
-import { SmartCardRenderer } from './SmartCardRenderer';
-import { SmartThemeCustomizer } from './SmartThemeCustomizer';
+import { InteractiveQRPreview } from '../components/InteractiveQRPreview';
+import { PublicDomainWarningBanner } from '../components/PublicDomainWarningBanner';
+import { SlugReferenceSheet } from '../components/SlugReferenceSheet';
+import { SmartCardRenderer } from '../components/SmartCardRenderer';
+import { SmartThemeCustomizer } from '../components/SmartThemeCustomizer';
 import {
   createEmptyProfile,
   DEFAULT_AVATARS,
@@ -27,7 +27,7 @@ import {
   generateUniqueSlug,
   normalizeCustomization,
   qrService,
-} from './qrService';
+} from '../services/qrService';
 import {
   AppSettings,
   CardBillingType,
@@ -40,8 +40,8 @@ import {
   SmartProfileData,
   UpiData,
   WhatsAppData,
-} from './types/qr';
-import { formatExpiryDate } from './subscription';
+} from '../types/qr';
+import { formatExpiryDate } from '../utils/subscription';
 import {
   buildUpiUrl,
   buildWhatsAppUrl,
@@ -50,7 +50,7 @@ import {
   isValidUpiId,
   normalizePhoneNumber,
   validateUrl,
-} from './validation';
+} from '../utils/validation';
 
 interface QRStudioViewProps {
   existingQr?: DynamicQR;
@@ -939,22 +939,6 @@ export const QRStudioView: React.FC<QRStudioViewProps> = ({
                       className="w-full px-3.5 py-2 text-sm bg-[#060911] border border-slate-800 rounded-lg text-white focus:outline-none focus:border-[#3B82F6]"
                     />
                   </div>
-
-                  <div className="sm:col-span-2">
-                    <SmartThemeCustomizer
-                      cardTheme={profile.cardTheme}
-                      smartTheme={profile.smartTheme}
-                      nicheHighlights={profile.nicheHighlights}
-                      onChange={({ cardTheme, smartTheme, nicheHighlights }) =>
-                        setProfile((prev) => ({
-                          ...prev,
-                          cardTheme,
-                          smartTheme,
-                          nicheHighlights,
-                        }))
-                      }
-                    />
-                  </div>
                 </div>
 
                 <div>
@@ -1284,6 +1268,23 @@ export const QRStudioView: React.FC<QRStudioViewProps> = ({
                 </div>
               </div>
             )}
+
+            <div className="pt-2">
+              <SmartThemeCustomizer
+                mode={mode}
+                cardTheme={profile.cardTheme}
+                smartTheme={profile.smartTheme}
+                nicheHighlights={profile.nicheHighlights}
+                onChange={({ cardTheme, smartTheme, nicheHighlights }) =>
+                  setProfile((prev) => ({
+                    ...prev,
+                    cardTheme,
+                    smartTheme,
+                    nicheHighlights,
+                  }))
+                }
+              />
+            </div>
           </div>
         </div>
 

@@ -13,12 +13,13 @@ import {
 } from 'lucide-react';
 import {
   CardTheme,
+  QRMode,
   SmartProfileNicheHighlights,
   SmartProfileThemeConfig,
   SmartThemeButtonRadius,
   SmartThemeButtonStyle,
   SmartThemeLayoutMood,
-} from './types/qr';
+} from '../types/qr';
 import {
   createThemeConfigFromPreset,
   getContrastRatio,
@@ -26,12 +27,14 @@ import {
   normalizeCardTheme,
   normalizeHexColor,
   SMART_PROFILE_THEME_PRESETS,
-} from './smartProfileThemes';
+} from '../utils/smartProfileThemes';
+import { HexColorControl } from './HexColorControl';
 
 interface SmartThemeCustomizerProps {
   cardTheme: CardTheme;
   smartTheme?: SmartProfileThemeConfig;
   nicheHighlights?: SmartProfileNicheHighlights;
+  mode?: QRMode;
   onChange: (next: {
     cardTheme: CardTheme;
     smartTheme: SmartProfileThemeConfig;
@@ -62,6 +65,7 @@ export const SmartThemeCustomizer: React.FC<SmartThemeCustomizerProps> = ({
   cardTheme,
   smartTheme,
   nicheHighlights,
+  mode = 'SMART_PROFILE',
   onChange,
   compact = false,
 }) => {
@@ -206,7 +210,13 @@ export const SmartThemeCustomizer: React.FC<SmartThemeCustomizerProps> = ({
           </div>
           <div>
             <div className="text-xs font-semibold text-white font-display">
-              Smart Profile Theme & Niche Look
+              {mode === 'SMART_PROFILE'
+                ? 'Smart Profile Theme & Niche Look'
+                : mode === 'REDIRECT_URL'
+                  ? 'Redirect Card Theme & Niche Look'
+                  : mode === 'WHATSAPP'
+                    ? 'WhatsApp Card Theme & Niche Look'
+                    : 'UPI Payment Card Theme & Niche Look'}
             </div>
             <div className="text-[11px] text-slate-400">
               Active: <span className="text-slate-200 font-medium">{activePreset.name}</span>
@@ -317,7 +327,7 @@ export const SmartThemeCustomizer: React.FC<SmartThemeCustomizerProps> = ({
             </button>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
             {(
               [
                 ['primaryAccent', 'Accent Color'],
@@ -328,43 +338,21 @@ export const SmartThemeCustomizer: React.FC<SmartThemeCustomizerProps> = ({
                 ['textColor', 'Text Color'],
               ] as const
             ).map(([fieldKey, label]) => {
-              const colorVal = resolvedConfig[fieldKey] || '#2563EB';
+              const fallbackHex = activePreset.defaults[fieldKey] || '#2563EB';
+              const colorVal = resolvedConfig[fieldKey] || fallbackHex;
               return (
                 <div
                   key={fieldKey}
-                  className="p-2 rounded-xl border border-slate-800 bg-[#060911] space-y-1.5"
+                  className="p-2.5 rounded-xl border border-slate-800 bg-[#060911] space-y-1.5"
                 >
                   <div className="text-[11px] text-slate-400 font-medium">{label}</div>
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="color"
-                      aria-label={label}
-                      value={normalizeHexColor(colorVal, '#2563EB')}
-                      onChange={(e) => updateThemeField(fieldKey, e.target.value.toUpperCase())}
-                      className="w-8 h-8 rounded-lg border border-slate-700 bg-transparent cursor-pointer shrink-0 p-0"
-                    />
-                    <input
-                      type="text"
-                      value={colorVal}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        if (/^#[0-9a-fA-F]{0,6}$/.test(val) || val === '') {
-                          updateThemeField(fieldKey, val.toUpperCase());
-                        }
-                      }}
-                      onBlur={() =>
-                        updateThemeField(
-                          fieldKey,
-                          normalizeHexColor(
-                            resolvedConfig[fieldKey],
-                            activePreset.defaults[fieldKey] || '#2563EB'
-                          )
-                        )
-                      }
-                      maxLength={7}
-                      className="w-full min-w-0 px-2 py-1 text-xs font-mono bg-[#0B0F19] border border-slate-800 rounded-lg text-white focus:outline-none focus:border-[#3B82F6]"
-                    />
-                  </div>
+                  <HexColorControl
+                    value={colorVal}
+                    fallbackColor={fallbackHex}
+                    ariaLabel={label}
+                    compact
+                    onChange={(nextHex) => updateThemeField(fieldKey, nextHex)}
+                  />
                 </div>
               );
             })}

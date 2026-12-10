@@ -10,10 +10,11 @@ import {
   Trash2,
   UserCheck,
 } from 'lucide-react';
-import { ConfirmModal } from './ConfirmModal';
-import { QRCodeGraphic } from './QRCodeGraphic';
-import { QuickAssignModal } from './QuickAssignModal';
-import { DEFAULT_CUSTOMIZATION, qrService } from './qrService';
+import { ConfirmModal } from '../components/ConfirmModal';
+import { HexColorControl } from '../components/HexColorControl';
+import { QRCodeGraphic } from '../components/QRCodeGraphic';
+import { QuickAssignModal } from '../components/QuickAssignModal';
+import { DEFAULT_CUSTOMIZATION, qrService } from '../services/qrService';
 import {
   AppSettings,
   CardBillingType,
@@ -24,8 +25,8 @@ import {
   QREyeShape,
   QRMode,
   QRModuleShape,
-} from './types/qr';
-import { downloadQRSvg } from './qrExport';
+} from '../types/qr';
+import { downloadQRSvg } from '../utils/qrExport';
 
 interface BulkBatchViewProps {
   batches: QRBatch[];
@@ -243,17 +244,13 @@ export const BulkBatchView: React.FC<BulkBatchViewProps> = ({
           <div className="grid grid-cols-2 gap-4">
             <div>
               <label className="block text-xs font-medium text-slate-300 mb-1.5">Primary Ink</label>
-              <div className="flex items-center gap-2">
-                <input
-                  type="color"
-                  value={customization.fgColor}
-                  onChange={(e) =>
-                    setCustomization({ ...customization, fgColor: e.target.value })
-                  }
-                  className="w-8 h-8 rounded border border-slate-700 bg-transparent cursor-pointer"
-                />
-                <span className="font-mono text-xs text-slate-300">{customization.fgColor}</span>
-              </div>
+              <HexColorControl
+                value={customization.fgColor}
+                fallbackColor="#0B0F17"
+                ariaLabel="Primary Ink"
+                compact
+                onChange={(hex) => setCustomization({ ...customization, fgColor: hex })}
+              />
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-300 mb-1.5">Center Badge</label>
@@ -311,21 +308,15 @@ export const BulkBatchView: React.FC<BulkBatchViewProps> = ({
             </div>
 
             {(customization.themeMode || 'classic') !== 'classic' && (
-              <div className="flex items-center justify-between gap-3">
-                <span className="text-[11px] text-slate-400">Gradient Accent Color</span>
-                <div className="flex items-center gap-2">
-                  <input
-                    type="color"
-                    value={customization.secondaryColor || '#2563EB'}
-                    onChange={(e) =>
-                      setCustomization({ ...customization, secondaryColor: e.target.value })
-                    }
-                    className="w-6 h-6 rounded border border-slate-700 bg-transparent cursor-pointer"
-                  />
-                  <span className="font-mono text-[11px] text-slate-300">
-                    {customization.secondaryColor || '#2563EB'}
-                  </span>
-                </div>
+              <div className="space-y-1.5">
+                <span className="block text-[11px] text-slate-400">Gradient Accent Color</span>
+                <HexColorControl
+                  value={customization.secondaryColor || '#2563EB'}
+                  fallbackColor="#2563EB"
+                  ariaLabel="Gradient Accent Color"
+                  compact
+                  onChange={(hex) => setCustomization({ ...customization, secondaryColor: hex })}
+                />
               </div>
             )}
 

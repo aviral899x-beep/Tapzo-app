@@ -19,9 +19,10 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { CustomBusinessTemplateModal } from './CustomBusinessTemplateModal';
-import { SlugReferenceSheet } from './SlugReferenceSheet';
-import { DEFAULT_CUSTOMIZATION, isQrUnclaimedOrUnassigned, qrService } from './qrService';
+import { CustomBusinessTemplateModal } from '../components/CustomBusinessTemplateModal';
+import { HexColorControl } from '../components/HexColorControl';
+import { SlugReferenceSheet } from '../components/SlugReferenceSheet';
+import { DEFAULT_CUSTOMIZATION, isQrUnclaimedOrUnassigned, qrService } from '../services/qrService';
 import {
   AppSettings,
   BuiltInBusinessCardTemplate,
@@ -35,7 +36,7 @@ import {
   QRBatch,
   QRCustomization,
   QRMode,
-} from './types/qr';
+} from '../types/qr';
 import {
   BUILTIN_BUSINESS_CARD_TEMPLATES,
   dataUrlToUint8Array,
@@ -43,16 +44,16 @@ import {
   exportBulkBusinessCardsPdf,
   exportSingleBusinessCardPdf,
   renderBusinessCardToDataUrl,
-} from './businessCardTemplates';
+} from '../utils/businessCardTemplates';
 import {
   deleteCustomBusinessCardTemplate,
   listCustomBusinessCardTemplates,
   readAndOptimizeCardImage,
   saveCustomBusinessCardTemplate,
-} from './businessCardTemplateStorage';
-import { downloadSlugReferencePdf } from './slugSheetPdf';
-import { formatWebUrlInput, validateUrl } from './validation';
-import { createZipBlob, triggerBlobDownload } from './zipExport';
+} from '../utils/businessCardTemplateStorage';
+import { downloadSlugReferencePdf } from '../utils/slugSheetPdf';
+import { formatWebUrlInput, validateUrl } from '../utils/validation';
+import { createZipBlob, triggerBlobDownload } from '../utils/zipExport';
 
 interface BusinessCardStudioViewProps {
   qrs: DynamicQR[];
@@ -969,30 +970,14 @@ export const BusinessCardStudioView: React.FC<BusinessCardStudioViewProps> = ({
                 <span className="block text-xs font-medium text-slate-300 mb-2">
                   Brand Accent Color
                 </span>
-                <div className="flex flex-wrap items-center gap-2">
-                  <input
-                    type="color"
-                    value={form.accentColor}
-                    onChange={(e) =>
-                      setForm((p) => ({ ...p, accentColor: e.target.value }))
-                    }
-                    className="w-8 h-8 rounded-lg border border-slate-700 bg-transparent cursor-pointer"
-                  />
-                  {ACCENT_PRESETS.map((hex) => (
-                    <button
-                      key={hex}
-                      type="button"
-                      onClick={() => setForm((p) => ({ ...p, accentColor: hex }))}
-                      aria-label={`Select accent color ${hex}`}
-                      className={`w-6 h-6 rounded-md border cursor-pointer ${
-                        form.accentColor.toLowerCase() === hex.toLowerCase()
-                          ? 'border-white scale-110'
-                          : 'border-slate-700'
-                      }`}
-                      style={{ backgroundColor: hex }}
-                    />
-                  ))}
-                </div>
+                <HexColorControl
+                  value={form.accentColor}
+                  fallbackColor="#2563EB"
+                  presets={ACCENT_PRESETS}
+                  ariaLabel="Brand Accent Color"
+                  compact
+                  onChange={(hex) => setForm((p) => ({ ...p, accentColor: hex }))}
+                />
               </div>
 
               <div>
