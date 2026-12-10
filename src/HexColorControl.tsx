@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, Copy } from 'lucide-react';
-import { normalizeHexColor } from '../utils/smartProfileThemes';
+import { normalizeHexColor } from './smartProfileThemes';
 
 export function parseLooseHexColor(raw: string): string | null {
   const cleaned = raw.trim().replace(/^#+/, '');
