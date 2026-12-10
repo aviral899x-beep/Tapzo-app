@@ -29,7 +29,7 @@ import {
   SmartProfileNicheHighlights,
   SmartProfileThemeConfig,
   UpiQrMode,
-} from '../types/qr';
+} from './types/qr';
 import { SmartCardRenderer } from './SmartCardRenderer';
 import { SmartThemeCustomizer } from './SmartThemeCustomizer';
 import { UpiQrModeToggle } from './UpiQrModeToggle';
@@ -43,7 +43,7 @@ import {
   isValidUpiId,
   normalizePhoneNumber,
   validateUrl,
-} from '../utils/validation';
+} from './validation';
 
 interface PublicCardEditFormProps {
   qr: DynamicQR;
