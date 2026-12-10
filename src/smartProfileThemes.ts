@@ -6,7 +6,7 @@ import {
   SmartThemeButtonRadius,
   SmartThemeButtonStyle,
   SmartThemeLayoutMood,
-} from '../types/qr';
+} from './types/qr';
 
 export interface SmartProfilePresetMeta {
   id: CardTheme;
