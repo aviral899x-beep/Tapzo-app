@@ -30,19 +30,19 @@ import {
   UpiQrMode,
   WhatsAppApiSettings,
   WhatsAppData,
-} from './types/qr';
+} from '../types/qr';
 import {
   normalizeCardTheme,
   sanitizeNicheHighlights,
   sanitizeSmartProfileThemeConfig,
-} from './smartProfileThemes';
-import { dispatchBrowserPushNotification, getTierLabel } from './notifications';
+} from '../utils/smartProfileThemes';
+import { dispatchBrowserPushNotification, getTierLabel } from '../utils/notifications';
 import {
   generatePinSalt,
   hashFourDigitPin,
   isValidFourDigitPin,
   verifyFourDigitPin,
-} from './pinAuth';
+} from '../utils/pinAuth';
 import {
   addDaysIso,
   addMonthsIso,
@@ -59,7 +59,7 @@ import {
   normalizeRenewalPricing,
   normalizeUtrNumber,
   renderExpiryAlertMessage,
-} from './subscription';
+} from '../utils/subscription';
 import {
   buildUpiUrl,
   buildWhatsAppUrl,
@@ -73,7 +73,7 @@ import {
   validateAnySafeProtocolUrl,
   validateCustomBaseDomain,
   validateUrl,
-} from './validation';
+} from '../utils/validation';
 import { supabase } from './supabaseClient';
 
 const LOCAL_PREF_KEYS = {
@@ -4255,7 +4255,7 @@ export const qrService = {
       planKey: RenewalPlanKey;
       utrNumber: string;
       clientNameOrEmail: string;
-      clientUpiId?: string;
+      clientUpiId: string;
     }
   ): Promise<{ qr: DynamicQR; notification: RenewalNotification }> {
     const cleanSlug = slug.trim().toLowerCase();
@@ -4277,8 +4277,11 @@ export const qrService = {
     }
 
     const clientUpiId = (input.clientUpiId || '').trim().slice(0, 120);
-    if (clientUpiId && !isValidUpiId(clientUpiId)) {
-      throw new Error('Enter a valid Client UPI ID containing "@" (or leave it blank).');
+    if (!clientUpiId) {
+      throw new Error('Please enter your UPI ID used for payment.');
+    }
+    if (!isValidUpiId(clientUpiId)) {
+      throw new Error('Enter a valid UPI ID (e.g., yourname@okaxis).');
     }
 
     if (inFlightRenewalSubmissions.has(cleanSlug)) {
@@ -4329,7 +4332,7 @@ export const qrService = {
         slug: existingRow.slug,
         cardName: getQrCardDisplayName(current),
         clientNameOrEmail,
-        ...(clientUpiId ? { clientUpiId } : {}),
+        clientUpiId,
         utrNumber: utr,
         planKey: input.planKey,
         planLabel: planMeta.label,

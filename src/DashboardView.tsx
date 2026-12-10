@@ -27,12 +27,12 @@ import {
   Trash2,
   UserCheck,
 } from 'lucide-react';
-import { AdminResetPinModal } from './AdminResetPinModal';
-import { ConfirmModal } from './ConfirmModal';
-import { CustomValidityModal } from './CustomValidityModal';
-import { QRCodeGraphic } from './QRCodeGraphic';
-import { QuickAssignModal } from './QuickAssignModal';
-import { qrService } from './qrService';
+import { AdminResetPinModal } from '../components/AdminResetPinModal';
+import { ConfirmModal } from '../components/ConfirmModal';
+import { CustomValidityModal } from '../components/CustomValidityModal';
+import { QRCodeGraphic } from '../components/QRCodeGraphic';
+import { QuickAssignModal } from '../components/QuickAssignModal';
+import { qrService } from '../services/qrService';
 import {
   AppSettings,
   DynamicQR,
@@ -41,8 +41,8 @@ import {
   RenewalNotification,
   RenewalPlanKey,
   ScanLog,
-} from './types/qr';
-import { downloadQRPng, downloadQRSvg } from './qrExport';
+} from '../types/qr';
+import { downloadQRPng, downloadQRSvg } from '../utils/qrExport';
 import {
   buildRenewalApprovalEmailHref,
   formatExpiryDate,
@@ -50,7 +50,7 @@ import {
   getDaysUntilExpiry,
   getSubscriptionDisplayStatus,
   isSubscriptionExpiringSoon,
-} from './subscription';
+} from '../utils/subscription';
 
 interface DashboardViewProps {
   qrs: DynamicQR[];
@@ -564,8 +564,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <div className="text-sm font-semibold text-white">No Renewal Notifications Yet</div>
               <p className="text-xs text-slate-400 max-w-md mx-auto">
                 Notifications appear here only after a client completes payment, enters their UTR
-                number and Name or Email on the TAPZO Renewal screen, and clicks &ldquo;Confirm
-                Payment Submitted&rdquo;.
+                number, Name or Email, and Client UPI ID on the TAPZO Renewal screen, and clicks
+                &ldquo;Confirm Payment Submitted&rdquo;.
               </p>
             </div>
           ) : (
@@ -597,8 +597,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       </div>
                       <div>
                         <span className="text-slate-500">Client UPI ID: </span>
-                        <span className="font-mono text-slate-200">
-                          {notif.clientUpiId || 'Not entered'}
+                        <span
+                          className={`font-mono font-semibold ${
+                            notif.clientUpiId ? 'text-emerald-300' : 'text-slate-500'
+                          }`}
+                        >
+                          {notif.clientUpiId || 'Not recorded'}
                         </span>
                       </div>
                       <div>

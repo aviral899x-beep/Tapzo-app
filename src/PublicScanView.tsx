@@ -40,12 +40,12 @@ import {
   X,
   Youtube,
 } from 'lucide-react';
-import { ForgotPinPanel } from './ForgotPinPanel';
-import { PublicCardEditForm } from './PublicCardEditForm';
-import { SmartCardRenderer } from './SmartCardRenderer';
-import { SmartThemeCustomizer } from './SmartThemeCustomizer';
-import { UpiQrModeToggle } from './UpiQrModeToggle';
-import { isQrUnclaimedOrUnassigned, qrService } from './qrService';
+import { ForgotPinPanel } from '../components/ForgotPinPanel';
+import { PublicCardEditForm } from '../components/PublicCardEditForm';
+import { SmartCardRenderer } from '../components/SmartCardRenderer';
+import { SmartThemeCustomizer } from '../components/SmartThemeCustomizer';
+import { UpiQrModeToggle } from '../components/UpiQrModeToggle';
+import { isQrUnclaimedOrUnassigned, qrService } from '../services/qrService';
 import {
   CardTheme,
   DynamicQR,
@@ -56,8 +56,8 @@ import {
   SmartProfileNicheHighlights,
   SmartProfileThemeConfig,
   UpiQrMode,
-} from './types/qr';
-import { isValidFourDigitPin } from './pinAuth';
+} from '../types/qr';
+import { isValidFourDigitPin } from '../utils/pinAuth';
 import {
   DEFAULT_RENEWAL_PRICING,
   formatExpiryDate,
@@ -69,7 +69,7 @@ import {
   normalizeUtrNumber,
   RENEWAL_PLANS,
   UTR_PAYMENT_INSTRUCTION,
-} from './subscription';
+} from '../utils/subscription';
 import {
   buildUpiUrl,
   buildWhatsAppUrl,
@@ -81,7 +81,7 @@ import {
   isValidUpiId,
   normalizePhoneNumber,
   validateUrl,
-} from './validation';
+} from '../utils/validation';
 
 interface PublicScanViewProps {
   slug: string;
@@ -268,6 +268,7 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
   const [utrNumber, setUtrNumber] = useState('');
   const [renewalClientInput, setRenewalClientInput] = useState('');
   const [renewalClientUpi, setRenewalClientUpi] = useState('');
+  const [renewalUpiError, setRenewalUpiError] = useState<string | null>(null);
   const [renewalError, setRenewalError] = useState<string | null>(null);
   const [isSubmittingRenewal, setIsSubmittingRenewal] = useState(false);
   const [submittedRenewal, setSubmittedRenewal] = useState<RenewalNotification | null>(null);
@@ -317,6 +318,7 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
     setSignInPin('');
     setSignInError(null);
     setShowSignInForgotPin(false);
+    setRenewalUpiError(null);
     setRenewalError(null);
     setSubmittedRenewal(null);
     renewalSubmitLockRef.current = false;
@@ -922,9 +924,13 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
     if (renewalSubmitLockRef.current || isSubmittingRenewal || submittedRenewal || !qr) return;
 
     setRenewalError(null);
+    setRenewalUpiError(null);
     const cleanUtr = utrNumber.trim();
     const cleanClient = renewalClientInput.trim();
     const cleanUpi = renewalClientUpi.trim();
+    if (cleanUpi !== renewalClientUpi) {
+      setRenewalClientUpi(cleanUpi);
+    }
 
     if (!cleanUtr) {
       setRenewalError('Please enter your UTR Number.');
@@ -938,8 +944,16 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
       setRenewalError('Please enter your Client Name or Email.');
       return;
     }
-    if (cleanUpi && !isValidUpiId(cleanUpi)) {
-      setRenewalError('Enter a valid Client UPI ID containing "@" (or leave it empty).');
+    if (!cleanUpi) {
+      const msg = 'Please enter your UPI ID used for payment.';
+      setRenewalUpiError(msg);
+      setRenewalError(msg);
+      return;
+    }
+    if (!isValidUpiId(cleanUpi)) {
+      const msg = 'Enter a valid UPI ID (e.g., yourname@okaxis).';
+      setRenewalUpiError(msg);
+      setRenewalError(msg);
       return;
     }
 
@@ -959,13 +973,14 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
         planKey: selectedPlanKey,
         utrNumber: cleanUtr,
         clientNameOrEmail: cleanClient,
-        clientUpiId: cleanUpi || undefined,
+        clientUpiId: cleanUpi,
       });
       setQr(res.qr);
       setSubmittedRenewal(res.notification);
       setUtrNumber('');
       setRenewalClientInput('');
       setRenewalClientUpi('');
+      setRenewalUpiError(null);
       onScanRecorded();
     } catch (err) {
       setRenewalError(
@@ -1186,6 +1201,14 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
                             {submittedRenewal.utrNumber}
                           </span>
                         </div>
+                        {submittedRenewal.clientUpiId && (
+                          <div className="flex justify-between gap-2">
+                            <span className="text-slate-500">Client UPI ID</span>
+                            <span className="font-mono text-white font-semibold">
+                              {submittedRenewal.clientUpiId}
+                            </span>
+                          </div>
+                        )}
                       </div>
 
                       <div className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-[11px] text-slate-400">
@@ -1387,7 +1410,7 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
                             className="flex items-center gap-1.5 text-xs font-medium text-slate-200 mb-1.5"
                           >
                             <Wallet className="w-3.5 h-3.5 text-[#60A5FA]" />
-                            Client UPI ID <span className="text-slate-500 font-normal">(Optional)</span>
+                            Client UPI ID *
                           </label>
                           <input
                             id="ren-upi"
@@ -1396,12 +1419,36 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
                             disabled={isSubmittingRenewal}
                             onChange={(e) => {
                               setRenewalClientUpi(e.target.value);
+                              if (renewalUpiError) setRenewalUpiError(null);
                               if (renewalError) setRenewalError(null);
+                            }}
+                            onBlur={() => {
+                              const trimmed = renewalClientUpi.trim();
+                              if (trimmed !== renewalClientUpi) {
+                                setRenewalClientUpi(trimmed);
+                              }
+                              if (trimmed && !isValidUpiId(trimmed)) {
+                                setRenewalUpiError(
+                                  'Enter a valid UPI ID (e.g., yourname@okaxis).'
+                                );
+                              }
                             }}
                             placeholder="yourname@okaxis"
                             maxLength={120}
-                            className={inputClass(undefined, 'font-mono disabled:opacity-60')}
+                            required
+                            className={`w-full px-3.5 py-2.5 text-sm bg-[#060911] border rounded-xl text-white placeholder:text-slate-500 focus:outline-none font-mono disabled:opacity-60 ${
+                              renewalUpiError
+                                ? 'border-rose-500/80 focus:border-rose-400'
+                                : 'border-slate-800 focus:border-[#3B82F6]'
+                            }`}
                           />
+                          {renewalUpiError ? (
+                            <p className="mt-1 text-xs text-rose-400">{renewalUpiError}</p>
+                          ) : (
+                            <p className="mt-1 text-[11px] text-slate-500">
+                              Required for payment matching (e.g., yourname@okaxis).
+                            </p>
+                          )}
                         </div>
                       </div>
 

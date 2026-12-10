@@ -3,7 +3,7 @@ import {
   RenewalNotification,
   RenewalPlanKey,
   RenewalPricing,
-} from './types/qr';
+} from '../types/qr';
 import { isValidEmail } from './validation';
 
 export const DEFAULT_RENEWAL_PRICING: RenewalPricing = {
@@ -17,7 +17,7 @@ export const DEFAULT_EXPIRY_ALERT_TEMPLATE =
   'Hello {shop_name}, your TAPZO card "{card_name}" ({slug}) expired on {expiry_date}. Please complete your renewal to reactivate live scans.';
 
 export const UTR_PAYMENT_INSTRUCTION =
-  'After completing payment in your UPI app, enter the UTR number from your payment receipt or transaction history.';
+  'After completing payment in your UPI app, enter the UTR number from your payment receipt, your Name or Email, and the UPI ID you paid from.';
 
 export const RENEWAL_PLANS: Array<{
   key: RenewalPlanKey;
