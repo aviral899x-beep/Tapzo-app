@@ -1,6 +1,6 @@
 import React from 'react';
 import { ExternalLink, QrCode, Smartphone } from 'lucide-react';
-import { UpiQrMode } from '../types/qr';
+import { UpiQrMode } from './types/qr';
 
 interface UpiQrModeToggleProps {
   value: UpiQrMode;
