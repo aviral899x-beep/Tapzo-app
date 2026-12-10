@@ -15,11 +15,11 @@ import {
   UserCheck,
   Wallet,
 } from 'lucide-react';
-import { InteractiveQRPreview } from '../components/InteractiveQRPreview';
-import { PublicDomainWarningBanner } from '../components/PublicDomainWarningBanner';
-import { SlugReferenceSheet } from '../components/SlugReferenceSheet';
-import { SmartCardRenderer } from '../components/SmartCardRenderer';
-import { SmartThemeCustomizer } from '../components/SmartThemeCustomizer';
+import { InteractiveQRPreview } from './InteractiveQRPreview';
+import { PublicDomainWarningBanner } from './PublicDomainWarningBanner';
+import { SlugReferenceSheet } from './SlugReferenceSheet';
+import { SmartCardRenderer } from './SmartCardRenderer';
+import { SmartThemeCustomizer } from './SmartThemeCustomizer';
 import {
   createEmptyProfile,
   DEFAULT_AVATARS,
@@ -27,7 +27,7 @@ import {
   generateUniqueSlug,
   normalizeCustomization,
   qrService,
-} from '../services/qrService';
+} from './qrService';
 import {
   AppSettings,
   CardBillingType,
@@ -40,8 +40,8 @@ import {
   SmartProfileData,
   UpiData,
   WhatsAppData,
-} from '../types/qr';
-import { formatExpiryDate } from '../utils/subscription';
+} from './types/qr';
+import { formatExpiryDate } from './subscription';
 import {
   buildUpiUrl,
   buildWhatsAppUrl,
@@ -50,7 +50,7 @@ import {
   isValidUpiId,
   normalizePhoneNumber,
   validateUrl,
-} from '../utils/validation';
+} from './validation';
 
 interface QRStudioViewProps {
   existingQr?: DynamicQR;
