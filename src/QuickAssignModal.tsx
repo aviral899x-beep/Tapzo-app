@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Check, UserCheck, X } from 'lucide-react';
-import { AppSettings, DynamicQR, QRMode, UpiQrMode } from '../types/qr';
-import { getUpiPayeeFallback, isValidPhone, isValidUpiId, validateUrl } from '../utils/validation';
+import { AppSettings, DynamicQR, QRMode, UpiQrMode } from './types/qr';
+import { getUpiPayeeFallback, isValidPhone, isValidUpiId, validateUrl } from './validation';
 import { PublicDomainWarningBanner } from './PublicDomainWarningBanner';
 import { UpiQrModeToggle } from './UpiQrModeToggle';
 
