@@ -18,7 +18,7 @@ import {
   SmartThemeButtonRadius,
   SmartThemeButtonStyle,
   SmartThemeLayoutMood,
-} from '../types/qr';
+} from './types/qr';
 import {
   createThemeConfigFromPreset,
   getContrastRatio,
@@ -26,7 +26,7 @@ import {
   normalizeCardTheme,
   normalizeHexColor,
   SMART_PROFILE_THEME_PRESETS,
-} from '../utils/smartProfileThemes';
+} from './smartProfileThemes';
 
 interface SmartThemeCustomizerProps {
   cardTheme: CardTheme;
