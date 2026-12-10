@@ -27,21 +27,22 @@ import {
   SmartProfileThemeConfig,
   TapzoBackupPayload,
   UpiData,
+  UpiQrMode,
   WhatsAppApiSettings,
   WhatsAppData,
-} from './types/qr';
+} from '../types/qr';
 import {
   normalizeCardTheme,
   sanitizeNicheHighlights,
   sanitizeSmartProfileThemeConfig,
-} from './smartProfileThemes';
-import { dispatchBrowserPushNotification, getTierLabel } from './notifications';
+} from '../utils/smartProfileThemes';
+import { dispatchBrowserPushNotification, getTierLabel } from '../utils/notifications';
 import {
   generatePinSalt,
   hashFourDigitPin,
   isValidFourDigitPin,
   verifyFourDigitPin,
-} from './pinAuth';
+} from '../utils/pinAuth';
 import {
   addDaysIso,
   addMonthsIso,
@@ -58,10 +59,11 @@ import {
   normalizeRenewalPricing,
   normalizeUtrNumber,
   renderExpiryAlertMessage,
-} from './subscription';
+} from '../utils/subscription';
 import {
   buildUpiUrl,
   buildWhatsAppUrl,
+  getUpiPayeeFallback,
   isSafeImageSrc,
   isValidEmail,
   isValidPhone,
@@ -71,7 +73,7 @@ import {
   validateAnySafeProtocolUrl,
   validateCustomBaseDomain,
   validateUrl,
-} from './validation';
+} from '../utils/validation';
 import { supabase } from './supabaseClient';
 
 const LOCAL_PREF_KEYS = {
@@ -524,6 +526,7 @@ function parseDestinationFallback(
         payeeName: params.get('pn') || '',
         amount: params.get('am') || '',
         note: params.get('tn') || '',
+        upiMode: 'tapzo_page_redirect',
       };
     } catch {
       // Ignore parse failure
@@ -533,12 +536,28 @@ function parseDestinationFallback(
   return { redirect, whatsapp, upi };
 }
 
+function normalizeUpiQrMode(raw?: unknown): UpiQrMode {
+  return raw === 'direct_upi' ? 'direct_upi' : 'tapzo_page_redirect';
+}
+
+function sanitizeUpiData(raw?: Partial<UpiData>): UpiData {
+  return {
+    upiId: String(raw?.upiId || '').trim().slice(0, 120),
+    payeeName: String(raw?.payeeName || '').trim().slice(0, 120),
+    amount: String(raw?.amount || '').trim().slice(0, 32),
+    note: String(raw?.note || '').trim().slice(0, 120),
+    upiMode: normalizeUpiQrMode(raw?.upiMode),
+  };
+}
+
 function buildDestinationUrlForDb(qr: {
   mode: QRMode;
   redirect: RedirectData;
   whatsapp: WhatsAppData;
   upi: UpiData;
   profile: SmartProfileData;
+  clientName?: string;
+  title?: string;
 }): string {
   switch (qr.mode) {
     case 'REDIRECT_URL':
@@ -546,7 +565,15 @@ function buildDestinationUrlForDb(qr: {
     case 'WHATSAPP':
       return buildWhatsAppUrl(qr.whatsapp.phone, qr.whatsapp.message) || '';
     case 'UPI_PAYMENT':
-      return buildUpiUrl(qr.upi.upiId, qr.upi.payeeName, qr.upi.amount, qr.upi.note) || '';
+      return (
+        buildUpiUrl(
+          qr.upi.upiId,
+          qr.upi.payeeName,
+          qr.upi.amount,
+          qr.upi.note,
+          qr.clientName || qr.title
+        ) || ''
+      );
     case 'SMART_PROFILE':
       return qr.profile.website || '';
   }
@@ -760,11 +787,17 @@ function hydrateQrRow(
     (parsedFallback.whatsapp.phone
       ? parsedFallback.whatsapp
       : { phone: profile.whatsapp || profile.phone || '', message: '' });
-  const upi: UpiData =
-    meta?.upi ||
-    (parsedFallback.upi.upiId
-      ? parsedFallback.upi
-      : { upiId: profile.upiId || '', payeeName: profile.fullName || '', amount: '', note: '' });
+  const upi: UpiData = meta?.upi
+    ? sanitizeUpiData(meta.upi)
+    : parsedFallback.upi.upiId
+      ? sanitizeUpiData(parsedFallback.upi)
+      : sanitizeUpiData({
+          upiId: profile.upiId || '',
+          payeeName: profile.fullName || '',
+          amount: '',
+          note: '',
+          upiMode: 'tapzo_page_redirect',
+        });
 
   const hasAnyDestination = (() => {
     switch (row.mode) {
@@ -1240,6 +1273,28 @@ export const qrService = {
     return `${base}/q/${slug}`;
   },
 
+  getQrPayload(
+    qr: Pick<DynamicQR, 'slug' | 'mode' | 'upi' | 'title' | 'clientName' | 'isClaimed'>,
+    settings?: AppSettings
+  ): string {
+    if (
+      qr.mode === 'UPI_PAYMENT' &&
+      qr.upi?.upiMode === 'direct_upi' &&
+      qr.isClaimed !== false &&
+      isValidUpiId(qr.upi.upiId)
+    ) {
+      const upiUri = buildUpiUrl(
+        qr.upi.upiId,
+        qr.upi.payeeName,
+        qr.upi.amount,
+        qr.upi.note,
+        qr.clientName || qr.title
+      );
+      if (upiUri) return upiUri;
+    }
+    return this.getResolverUrl(qr.slug, settings);
+  },
+
   getAlerts(): AlertEventLog[] {
     const alerts = readLocalJson<AlertEventLog[]>(LOCAL_PREF_KEYS.ALERTS, []);
     return [...alerts].sort(
@@ -1512,8 +1567,8 @@ export const qrService = {
       ? input.whatsapp
       : { phone: '', message: '' };
     const effectiveUpi: UpiData = isClaimed
-      ? input.upi
-      : { upiId: '', payeeName: '', amount: '', note: '' };
+      ? sanitizeUpiData(input.upi)
+      : { upiId: '', payeeName: '', amount: '', note: '', upiMode: normalizeUpiQrMode(input.upi?.upiMode) };
     const effectiveProfile: SmartProfileData = isClaimed
       ? input.profile
       : {
@@ -1645,16 +1700,18 @@ export const qrService = {
     const nextAssigned = patch.assigned ?? currentHydrated.assigned;
     const nextPriorityTier = patch.priorityTier ?? currentHydrated.priorityTier ?? 'STANDARD';
 
-    const destinationUrl = buildDestinationUrlForDb({
+    const nextDestinationUrl = buildDestinationUrlForDb({
       mode: nextMode,
       redirect: nextRedirect,
       whatsapp: nextWhatsapp,
-      upi: nextUpi,
+      upi: sanitizeUpiData(nextUpi),
       profile: nextProfile,
+      clientName: nextClientName,
+      title: nextTitle,
     });
 
     const hasDestination =
-      Boolean(destinationUrl.trim()) ||
+      Boolean(nextDestinationUrl.trim()) ||
       (nextMode === 'SMART_PROFILE' &&
         Boolean(
           (nextProfile.fullName.trim() &&
@@ -1673,7 +1730,7 @@ export const qrService = {
           : Boolean(currentHydrated.isClaimed) && hasDestination;
 
     const effectiveAssigned = nextIsClaimed ? Boolean(nextAssigned) : false;
-    const effectiveDestinationUrl = nextIsClaimed ? destinationUrl : '';
+    const effectiveDestinationUrl = nextIsClaimed ? nextDestinationUrl : '';
     const effectiveFallbackUrl = nextIsClaimed ? nextRedirect.fallbackUrl || '' : '';
     const effectiveClientName = nextIsClaimed
       ? nextClientName
@@ -1724,7 +1781,15 @@ export const qrService = {
       renewalRequests: nextRenewalRequests,
       note: nextNote || undefined,
       whatsapp: nextIsClaimed ? nextWhatsapp : { phone: '', message: '' },
-      upi: nextIsClaimed ? nextUpi : { upiId: '', payeeName: '', amount: '', note: '' },
+      upi: nextIsClaimed
+        ? sanitizeUpiData(nextUpi)
+        : {
+            upiId: '',
+            payeeName: '',
+            amount: '',
+            note: '',
+            upiMode: normalizeUpiQrMode(nextUpi?.upiMode),
+          },
       redirect: nextIsClaimed ? nextRedirect : { targetUrl: '', fallbackUrl: '' },
       ...nextThemeMeta,
     });
@@ -1833,6 +1898,9 @@ export const qrService = {
       phone?: string;
       upiId?: string;
       payeeName?: string;
+      upiMode?: UpiQrMode;
+      amount?: string;
+      note?: string;
     }
   ): Promise<DynamicQR | null> {
     const { data: existingRow, error } = await supabase
@@ -1877,14 +1945,26 @@ export const qrService = {
 
     const nextUpi = { ...existing.upi };
     if (payload.mode === 'UPI_PAYMENT') {
-      if (payload.upiId) nextUpi.upiId = payload.upiId.trim();
+      const cleanUpiId = (payload.upiId ?? nextUpi.upiId ?? '').trim();
+      if (payload.upiId !== undefined) nextUpi.upiId = cleanUpiId;
+      nextUpi.upiMode = normalizeUpiQrMode(payload.upiMode ?? nextUpi.upiMode);
       nextUpi.payeeName =
-        payload.payeeName?.trim() || payload.clientName.trim() || nextUpi.payeeName;
+        payload.payeeName !== undefined
+          ? payload.payeeName.trim()
+          : payload.clientName.trim() || nextUpi.payeeName;
+      if (payload.amount !== undefined) nextUpi.amount = payload.amount.trim();
+      if (payload.note !== undefined) nextUpi.note = payload.note.trim();
     }
 
+    const fallbackClientName =
+      payload.clientName.trim() ||
+      (payload.mode === 'UPI_PAYMENT'
+        ? getUpiPayeeFallback(nextUpi.upiId, nextUpi.payeeName)
+        : 'Client');
+
     return this.updateQR(id, {
-      title: payload.title.trim() || `${payload.clientName.trim()} — Card`,
-      clientName: payload.clientName.trim(),
+      title: payload.title.trim() || `${fallbackClientName} — Card`,
+      clientName: fallbackClientName,
       mode: payload.mode,
       assigned: true,
       isClaimed: true,
@@ -2100,8 +2180,9 @@ export const qrService = {
         message: '',
       };
     } else if (payload.mode === 'UPI_PAYMENT') {
-      const cleanName = payload.name.trim().slice(0, 120);
-      if (!cleanName || /^unassigned(\s+card)?$/i.test(cleanName)) {
+      const upiMode: UpiQrMode = normalizeUpiQrMode(payload.upiMode);
+      const rawName = (payload.payeeName ?? payload.name ?? '').trim().slice(0, 120);
+      if (upiMode !== 'direct_upi' && (!rawName || /^unassigned(\s+card)?$/i.test(rawName))) {
         throw new Error('Please enter your Name.');
       }
 
@@ -2110,19 +2191,35 @@ export const qrService = {
         throw new Error('Enter a valid UPI ID containing "@" (e.g., business@icici).');
       }
 
-      const upiUrl = buildUpiUrl(cleanUpiId, cleanName);
+      const cleanAmount = (payload.amount ?? '').trim().slice(0, 32);
+      if (cleanAmount && (Number.isNaN(Number(cleanAmount)) || Number(cleanAmount) <= 0)) {
+        throw new Error('Amount must be a positive number or left blank.');
+      }
+      const cleanNote = (payload.note ?? '').trim().slice(0, 120);
+
+      const cleanPayee =
+        rawName && !/^unassigned(\s+card)?$/i.test(rawName) ? rawName : '';
+      const fallbackDisplay = cleanPayee || getUpiPayeeFallback(cleanUpiId);
+      const upiUrl = buildUpiUrl(
+        cleanUpiId,
+        cleanPayee,
+        cleanAmount,
+        cleanNote,
+        fallbackDisplay
+      );
       if (!upiUrl) {
         throw new Error('Unable to build UPI payment link from this UPI ID.');
       }
 
-      cleanTitle = cleanName;
-      nextClientName = cleanName;
+      cleanTitle = cleanPayee || fallbackDisplay;
+      nextClientName = cleanPayee || fallbackDisplay;
       destinationUrl = upiUrl;
       nextUpi = {
         upiId: cleanUpiId,
-        payeeName: cleanName,
-        amount: '',
-        note: '',
+        payeeName: cleanPayee,
+        amount: cleanAmount,
+        note: cleanNote,
+        upiMode,
       };
     }
 
@@ -3804,8 +3901,12 @@ export const qrService = {
         message: hydrated.whatsapp.message || '',
       };
     } else {
-      const cleanName = payload.name.trim().slice(0, 120);
-      if (!cleanName || /^unassigned(\s+card)?$/i.test(cleanName)) {
+      const upiMode: UpiQrMode =
+        payload.upiMode !== undefined
+          ? normalizeUpiQrMode(payload.upiMode)
+          : normalizeUpiQrMode(hydrated.upi.upiMode);
+      const rawName = (payload.payeeName ?? payload.name ?? '').trim().slice(0, 120);
+      if (upiMode !== 'direct_upi' && (!rawName || /^unassigned(\s+card)?$/i.test(rawName))) {
         throw new Error('Please enter your Name.');
       }
 
@@ -3814,24 +3915,44 @@ export const qrService = {
         throw new Error('Enter a valid UPI ID containing "@" (e.g., business@icici).');
       }
 
+      const cleanAmount = (
+        payload.amount !== undefined ? payload.amount : hydrated.upi.amount || ''
+      )
+        .trim()
+        .slice(0, 32);
+      if (cleanAmount && (Number.isNaN(Number(cleanAmount)) || Number(cleanAmount) <= 0)) {
+        throw new Error('Amount must be a positive number or left blank.');
+      }
+      const cleanNote = (
+        payload.note !== undefined ? payload.note : hydrated.upi.note || ''
+      )
+        .trim()
+        .slice(0, 120);
+
+      const cleanPayee =
+        rawName && !/^unassigned(\s+card)?$/i.test(rawName) ? rawName : '';
+      const fallbackDisplay = cleanPayee || getUpiPayeeFallback(cleanUpiId);
+
       const upiUrl = buildUpiUrl(
         cleanUpiId,
-        cleanName,
-        hydrated.upi.amount,
-        hydrated.upi.note
+        cleanPayee,
+        cleanAmount,
+        cleanNote,
+        fallbackDisplay
       );
       if (!upiUrl) {
         throw new Error('Unable to build UPI payment link from this UPI ID.');
       }
 
-      cleanTitle = cleanName;
-      nextClientName = cleanName;
+      cleanTitle = cleanPayee || fallbackDisplay;
+      nextClientName = cleanPayee || fallbackDisplay;
       destinationUrl = upiUrl;
       nextUpi = {
         upiId: cleanUpiId,
-        payeeName: cleanName,
-        amount: hydrated.upi.amount || '',
-        note: hydrated.upi.note || '',
+        payeeName: cleanPayee,
+        amount: cleanAmount,
+        note: cleanNote,
+        upiMode,
       };
     }
 

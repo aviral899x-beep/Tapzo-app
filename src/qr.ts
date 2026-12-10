@@ -97,11 +97,14 @@ export interface WhatsAppData {
   message: string;
 }
 
+export type UpiQrMode = 'direct_upi' | 'tapzo_page_redirect';
+
 export interface UpiData {
   upiId: string;
   payeeName: string;
   amount: string;
   note: string;
+  upiMode?: UpiQrMode;
 }
 
 export interface FullQRThemeConfig {
@@ -377,8 +380,12 @@ export type PublicClaimPayload =
   | {
       mode: 'UPI_PAYMENT';
       clientSignIn?: PublicClaimClientSignInInput;
-      name: string;
+      name?: string;
+      payeeName?: string;
       upiId: string;
+      upiMode?: UpiQrMode;
+      amount?: string;
+      note?: string;
       cardTheme?: CardTheme;
       smartTheme?: SmartProfileThemeConfig;
       nicheHighlights?: SmartProfileNicheHighlights;

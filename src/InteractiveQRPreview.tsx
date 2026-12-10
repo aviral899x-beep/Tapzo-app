@@ -25,14 +25,14 @@ import {
   QREyeShape,
   QRGradientType,
   QRModuleShape,
-} from './types/qr';
-import { serializeQrStyleJson } from './qrService';
-import { downloadQRPng, downloadQRSvg, resolveQRStyle } from './qrExport';
+} from '../types/qr';
+import { serializeQrStyleJson } from '../services/qrService';
+import { downloadQRPng, downloadQRSvg, resolveQRStyle } from '../utils/qrExport';
 import {
   getBackdropAdjustedContrast,
   getHexContrastRatio,
   isSafeImageSrc,
-} from './validation';
+} from '../utils/validation';
 import { QRCodeGraphic } from './QRCodeGraphic';
 import { HexColorControl } from './HexColorControl';
 
@@ -384,7 +384,11 @@ export const InteractiveQRPreview: React.FC<InteractiveQRPreviewProps> = ({
         {/* Resolver Link + Direct Export */}
         <div className="p-3 rounded-lg bg-[#0B0F19] border border-slate-800 space-y-1.5">
           <div className="flex items-center justify-between text-[11px]">
-            <span className="text-slate-400">Encoded Permanent Resolver URL</span>
+            <span className="text-slate-400">
+              {resolverUrl.toLowerCase().startsWith('upi://pay')
+                ? 'Encoded Direct UPI Payload'
+                : 'Encoded Permanent Resolver URL'}
+            </span>
             <button
               type="button"
               onClick={handleCopy}

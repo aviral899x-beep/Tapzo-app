@@ -16,14 +16,14 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { generateId, qrService } from './qrService';
+import { generateId, qrService } from '../services/qrService';
 import {
   AppSettings,
   CardTemplatePlacement,
   DynamicQR,
   QRMode,
   SavedCardTemplate,
-} from './types/qr';
+} from '../types/qr';
 import {
   DEFAULT_CARD_PLACEMENT,
   detectQrPlaceholderZone,
@@ -34,12 +34,12 @@ import {
   renderCardToCanvas,
   RenderedCardAsset,
   TemplateImageInfo,
-} from './cardTemplateRenderer';
+} from '../utils/cardTemplateRenderer';
 import {
   deleteCardTemplateRecord,
   listSavedCardTemplates,
   saveCardTemplateRecord,
-} from './cardTemplateStorage';
+} from '../utils/cardTemplateStorage';
 
 interface CardStudioViewProps {
   qrs: DynamicQR[];
@@ -187,8 +187,11 @@ export const CardStudioView: React.FC<CardStudioViewProps> = ({
       .filter((item): item is DynamicQR => Boolean(item));
   }, [generatedQrIds, qrs]);
 
-  const previewSlug = generatedQrs[0]?.slug || 'tpz-sample';
-  const previewResolverUrl = qrService.getResolverUrl(previewSlug, settings);
+  const previewQr = generatedQrs[0];
+  const previewSlug = previewQr?.slug || 'tpz-sample';
+  const previewResolverUrl = previewQr
+    ? qrService.getQrPayload(previewQr, settings)
+    : qrService.getResolverUrl(previewSlug, settings);
 
   // Load template HTMLImageElement whenever template changes
   useEffect(() => {
@@ -256,7 +259,7 @@ export const CardStudioView: React.FC<CardStudioViewProps> = ({
         slug: qr.slug,
         title: qr.title,
         note: qr.note,
-        resolverUrl: qrService.getResolverUrl(qr.slug, settings),
+        resolverUrl: qrService.getQrPayload(qr, settings),
       }));
 
       renderCardsBatch({

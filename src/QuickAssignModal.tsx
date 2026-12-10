@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { Check, UserCheck, X } from 'lucide-react';
-import { AppSettings, DynamicQR, QRMode } from './types/qr';
-import { isValidPhone, isValidUpiId, validateUrl } from './validation';
+import { AppSettings, DynamicQR, QRMode, UpiQrMode } from '../types/qr';
+import { getUpiPayeeFallback, isValidPhone, isValidUpiId, validateUrl } from '../utils/validation';
 import { PublicDomainWarningBanner } from './PublicDomainWarningBanner';
+import { UpiQrModeToggle } from './UpiQrModeToggle';
 
 interface QuickAssignModalProps {
   qr: DynamicQR | null;
@@ -21,6 +22,9 @@ interface QuickAssignModalProps {
       phone?: string;
       upiId?: string;
       payeeName?: string;
+      upiMode?: UpiQrMode;
+      amount?: string;
+      note?: string;
     }
   ) => void;
   onOpenFullStudio: (id: string) => void;
@@ -44,6 +48,9 @@ export const QuickAssignModal: React.FC<QuickAssignModalProps> = ({
   const [targetUrl, setTargetUrl] = useState('https://');
   const [upiId, setUpiId] = useState('');
   const [payeeName, setPayeeName] = useState('');
+  const [upiMode, setUpiMode] = useState<UpiQrMode>('tapzo_page_redirect');
+  const [upiAmount, setUpiAmount] = useState('');
+  const [upiNote, setUpiNote] = useState('');
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -59,14 +66,19 @@ export const QuickAssignModal: React.FC<QuickAssignModalProps> = ({
     setTargetUrl(qr.redirect.targetUrl || 'https://');
     setUpiId(qr.upi.upiId || '');
     setPayeeName(qr.upi.payeeName || '');
+    setUpiMode(qr.upi.upiMode || 'tapzo_page_redirect');
+    setUpiAmount(qr.upi.amount || '');
+    setUpiNote(qr.upi.note || '');
     setError(null);
   }, [qr]);
 
   if (!qr) return null;
 
+  const isDirectUpi = mode === 'UPI_PAYMENT' && upiMode === 'direct_upi';
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!clientName.trim()) {
+    if (!isDirectUpi && !clientName.trim()) {
       setError('Enter the client or shop name.');
       return;
     }
@@ -81,22 +93,40 @@ export const QuickAssignModal: React.FC<QuickAssignModalProps> = ({
       setError('Enter a valid WhatsApp phone number with country code.');
       return;
     }
-    if (mode === 'UPI_PAYMENT' && !isValidUpiId(upiId)) {
-      setError('Enter a valid UPI ID (e.g., merchant@icici).');
-      return;
+    if (mode === 'UPI_PAYMENT') {
+      if (!isValidUpiId(upiId)) {
+        setError('Enter a valid UPI ID (e.g., merchant@icici).');
+        return;
+      }
+      if (
+        upiAmount.trim() &&
+        (Number.isNaN(Number(upiAmount.trim())) || Number(upiAmount.trim()) <= 0)
+      ) {
+        setError('Enter a valid positive amount or leave blank.');
+        return;
+      }
     }
 
+    const resolvedClientName =
+      clientName.trim() ||
+      (mode === 'UPI_PAYMENT'
+        ? payeeName.trim() || getUpiPayeeFallback(upiId)
+        : 'Client');
+
     onAssign(qr.id, {
-      title: title.trim() || `${clientName.trim()} — ${company.trim() || 'TAPZO'}`,
-      clientName: clientName.trim(),
+      title: title.trim() || `${resolvedClientName} — ${company.trim() || 'TAPZO'}`,
+      clientName: resolvedClientName,
       mode,
       targetUrl,
-      fullName: clientName.trim(),
+      fullName: resolvedClientName,
       designation,
       company,
       phone,
       upiId: upiId.trim(),
-      payeeName: payeeName.trim() || clientName.trim(),
+      payeeName: payeeName.trim() || (isDirectUpi ? '' : resolvedClientName),
+      upiMode,
+      amount: upiAmount.trim(),
+      note: upiNote.trim(),
     });
     onClose();
   };
@@ -148,7 +178,7 @@ export const QuickAssignModal: React.FC<QuickAssignModalProps> = ({
 
         <div>
           <label className="block text-xs font-medium text-slate-300 mb-1.5">
-            Client or Shop Name *
+            {isDirectUpi ? 'Client or Shop Name (Optional)' : 'Client or Shop Name *'}
           </label>
           <input
             type="text"
@@ -260,30 +290,59 @@ export const QuickAssignModal: React.FC<QuickAssignModalProps> = ({
         )}
 
         {mode === 'UPI_PAYMENT' && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                UPI ID *
-              </label>
-              <input
-                type="text"
-                value={upiId}
-                onChange={(e) => setUpiId(e.target.value)}
-                placeholder="merchant@icici"
-                className="w-full px-3 py-2 text-xs font-mono bg-[#060911] border border-slate-800 rounded-lg text-white"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                Payee Name
-              </label>
-              <input
-                type="text"
-                value={payeeName}
-                onChange={(e) => setPayeeName(e.target.value)}
-                placeholder="Defaults to Client Name"
-                className="w-full px-3 py-2 text-xs bg-[#060911] border border-slate-800 rounded-lg text-white"
-              />
+          <div className="space-y-3">
+            <UpiQrModeToggle compact value={upiMode} onChange={setUpiMode} />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  UPI ID *
+                </label>
+                <input
+                  type="text"
+                  value={upiId}
+                  onChange={(e) => setUpiId(e.target.value)}
+                  placeholder="merchant@icici"
+                  className="w-full px-3 py-2 text-xs font-mono bg-[#060911] border border-slate-800 rounded-lg text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  Payee Name {isDirectUpi ? '(Optional)' : ''}
+                </label>
+                <input
+                  type="text"
+                  value={payeeName}
+                  onChange={(e) => setPayeeName(e.target.value)}
+                  placeholder={isDirectUpi ? 'Auto-falls back if blank' : 'Defaults to Client Name'}
+                  className="w-full px-3 py-2 text-xs bg-[#060911] border border-slate-800 rounded-lg text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  Amount (Optional INR)
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={upiAmount}
+                  onChange={(e) => setUpiAmount(e.target.value)}
+                  placeholder="Open amount"
+                  className="w-full px-3 py-2 text-xs font-mono bg-[#060911] border border-slate-800 rounded-lg text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  Payment Note (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={upiNote}
+                  onChange={(e) => setUpiNote(e.target.value)}
+                  placeholder="Invoice / Order"
+                  className="w-full px-3 py-2 text-xs bg-[#060911] border border-slate-800 rounded-lg text-white"
+                />
+              </div>
             </div>
           </div>
         )}

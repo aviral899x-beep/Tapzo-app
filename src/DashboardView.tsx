@@ -27,12 +27,12 @@ import {
   Trash2,
   UserCheck,
 } from 'lucide-react';
-import { AdminResetPinModal } from './AdminResetPinModal';
-import { ConfirmModal } from './ConfirmModal';
-import { CustomValidityModal } from './CustomValidityModal';
-import { QRCodeGraphic } from './QRCodeGraphic';
-import { QuickAssignModal } from './QuickAssignModal';
-import { qrService } from './qrService';
+import { AdminResetPinModal } from '../components/AdminResetPinModal';
+import { ConfirmModal } from '../components/ConfirmModal';
+import { CustomValidityModal } from '../components/CustomValidityModal';
+import { QRCodeGraphic } from '../components/QRCodeGraphic';
+import { QuickAssignModal } from '../components/QuickAssignModal';
+import { qrService } from '../services/qrService';
 import {
   AppSettings,
   DynamicQR,
@@ -41,8 +41,8 @@ import {
   RenewalNotification,
   RenewalPlanKey,
   ScanLog,
-} from './types/qr';
-import { downloadQRPng, downloadQRSvg } from './qrExport';
+} from '../types/qr';
+import { downloadQRPng, downloadQRSvg } from '../utils/qrExport';
 import {
   buildRenewalApprovalEmailHref,
   formatExpiryDate,
@@ -50,7 +50,7 @@ import {
   getDaysUntilExpiry,
   getSubscriptionDisplayStatus,
   isSubscriptionExpiringSoon,
-} from './subscription';
+} from '../utils/subscription';
 
 interface DashboardViewProps {
   qrs: DynamicQR[];
@@ -410,7 +410,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       case 'WHATSAPP':
         return qr.whatsapp.phone ? `wa.me/${qr.whatsapp.phone.replace(/[^\d]/g, '')}` : 'No phone set';
       case 'UPI_PAYMENT':
-        return qr.upi.upiId || 'No UPI ID set';
+        return qr.upi.upiId
+          ? `${qr.upi.upiId}${qr.upi.upiMode === 'direct_upi' ? ' · Direct UPI' : ' · TAPZO Page'}`
+          : 'No UPI ID set';
     }
   };
 
@@ -854,7 +856,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </thead>
               <tbody className="divide-y divide-slate-800/80 text-sm">
                 {filteredQrs.map((qr) => {
-                  const resolverUrl = qrService.getResolverUrl(qr.slug, settings);
+                  const resolverUrl = qrService.getQrPayload(qr, settings);
                   const isChecked = selectedIds.includes(qr.id);
                   return (
                     <tr
@@ -1184,7 +1186,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           {/* Mobile Card List */}
           <div className="md:hidden divide-y divide-slate-800">
             {filteredQrs.map((qr) => {
-              const resolverUrl = qrService.getResolverUrl(qr.slug, settings);
+              const resolverUrl = qrService.getQrPayload(qr, settings);
               return (
                 <div key={qr.id} className="p-4 space-y-3">
                   <div className="flex items-start justify-between gap-3">

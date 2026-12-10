@@ -1,4 +1,4 @@
-import { SmartProfileData } from './types/qr';
+import { SmartProfileData } from '../types/qr';
 
 const SAFE_LINK_PROTOCOLS = ['https:', 'http:', 'upi:', 'tel:', 'mailto:'] as const;
 const WEB_PROTOCOLS = ['https:', 'http:'] as const;
@@ -193,18 +193,52 @@ export function buildWhatsAppUrl(phone: string, message: string): string {
   return `${base}?text=${encodeURIComponent(trimmedMsg)}`;
 }
 
+const GENERIC_UPI_FALLBACK_TITLES = [
+  /^unassigned(\s+card)?$/i,
+  /^untitled(\s+tapzo\s+qr)?$/i,
+  /^pre-printed\s+card/i,
+  /^tapzo\s+[a-z0-9-]+$/i,
+  /^batch\s*#/i,
+];
+
+export function getUpiPayeeFallback(
+  upiId: string,
+  payeeName?: string,
+  fallbackName?: string
+): string {
+  const cleanPayee = (payeeName || '').trim();
+  if (cleanPayee) return cleanPayee;
+
+  const cleanFallback = (fallbackName || '').trim();
+  if (
+    cleanFallback &&
+    !GENERIC_UPI_FALLBACK_TITLES.some((re) => re.test(cleanFallback))
+  ) {
+    return cleanFallback;
+  }
+
+  const handle = upiId
+    .trim()
+    .split('@')[0]
+    ?.replace(/[._-]+/g, ' ')
+    .trim();
+  return handle || 'Merchant';
+}
+
 export function buildUpiUrl(
   upiId: string,
-  payeeName: string,
+  payeeName = '',
   amount?: string,
-  note?: string
+  note?: string,
+  fallbackPayeeName?: string
 ): string {
   const cleanId = upiId.trim();
   if (!cleanId) return '';
-  const parts: string[] = [`pa=${encodeURIComponent(cleanId)}`];
-  if (payeeName.trim()) {
-    parts.push(`pn=${encodeURIComponent(payeeName.trim())}`);
-  }
+  const resolvedPayee = getUpiPayeeFallback(cleanId, payeeName, fallbackPayeeName);
+  const parts: string[] = [
+    `pa=${encodeURIComponent(cleanId)}`,
+    `pn=${encodeURIComponent(resolvedPayee)}`,
+  ];
   const cleanAmount = amount?.trim();
   if (cleanAmount && !Number.isNaN(Number(cleanAmount)) && Number(cleanAmount) > 0) {
     parts.push(`am=${encodeURIComponent(Number(cleanAmount).toFixed(2))}`);

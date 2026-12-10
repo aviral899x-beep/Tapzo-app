@@ -19,10 +19,10 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { CustomBusinessTemplateModal } from './CustomBusinessTemplateModal';
-import { HexColorControl } from './HexColorControl';
-import { SlugReferenceSheet } from './SlugReferenceSheet';
-import { DEFAULT_CUSTOMIZATION, isQrUnclaimedOrUnassigned, qrService } from './qrService';
+import { CustomBusinessTemplateModal } from '../components/CustomBusinessTemplateModal';
+import { HexColorControl } from '../components/HexColorControl';
+import { SlugReferenceSheet } from '../components/SlugReferenceSheet';
+import { DEFAULT_CUSTOMIZATION, isQrUnclaimedOrUnassigned, qrService } from '../services/qrService';
 import {
   AppSettings,
   BuiltInBusinessCardTemplate,
@@ -36,7 +36,7 @@ import {
   QRBatch,
   QRCustomization,
   QRMode,
-} from './types/qr';
+} from '../types/qr';
 import {
   BUILTIN_BUSINESS_CARD_TEMPLATES,
   dataUrlToUint8Array,
@@ -44,16 +44,16 @@ import {
   exportBulkBusinessCardsPdf,
   exportSingleBusinessCardPdf,
   renderBusinessCardToDataUrl,
-} from './businessCardTemplates';
+} from '../utils/businessCardTemplates';
 import {
   deleteCustomBusinessCardTemplate,
   listCustomBusinessCardTemplates,
   readAndOptimizeCardImage,
   saveCustomBusinessCardTemplate,
-} from './businessCardTemplateStorage';
-import { downloadSlugReferencePdf } from './slugSheetPdf';
-import { formatWebUrlInput, validateUrl } from './validation';
-import { createZipBlob, triggerBlobDownload } from './zipExport';
+} from '../utils/businessCardTemplateStorage';
+import { downloadSlugReferencePdf } from '../utils/slugSheetPdf';
+import { formatWebUrlInput, validateUrl } from '../utils/validation';
+import { createZipBlob, triggerBlobDownload } from '../utils/zipExport';
 
 interface BusinessCardStudioViewProps {
   qrs: DynamicQR[];
@@ -203,7 +203,7 @@ export const BusinessCardStudioView: React.FC<BusinessCardStudioViewProps> = ({
 
   const resolvedSingleQrValue = useMemo(() => {
     if (qrSourceType === 'slug' && selectedLinkedQr) {
-      return qrService.getResolverUrl(selectedLinkedQr.slug, settings);
+      return qrService.getQrPayload(selectedLinkedQr, settings);
     }
     const formatted = formatWebUrlInput(customQrUrl);
     const check = validateUrl(formatted, ['https:', 'http:'], true);
@@ -287,7 +287,7 @@ export const BusinessCardStudioView: React.FC<BusinessCardStudioViewProps> = ({
       const next: Record<string, { front: string; back: string }> = {};
       for (const card of sample) {
         if (!active) return;
-        const resolverUrl = qrService.getResolverUrl(card.slug, settings);
+        const resolverUrl = qrService.getQrPayload(card, settings);
         const [frontRes, backRes] = await Promise.all([
           renderBusinessCardToDataUrl({
             template: activeRenderTemplate,
@@ -518,7 +518,7 @@ export const BusinessCardStudioView: React.FC<BusinessCardStudioViewProps> = ({
         shape,
         cards: generatedBulkQrs.map((q) => ({
           slug: q.slug,
-          resolverUrl: qrService.getResolverUrl(q.slug, settings),
+          resolverUrl: qrService.getQrPayload(q, settings),
           label: q.title,
         })),
         form,
@@ -544,7 +544,7 @@ export const BusinessCardStudioView: React.FC<BusinessCardStudioViewProps> = ({
       const entries: Array<{ name: string; data: Uint8Array }> = [];
       for (let i = 0; i < generatedBulkQrs.length; i++) {
         const card = generatedBulkQrs[i];
-        const resolverUrl = qrService.getResolverUrl(card.slug, settings);
+        const resolverUrl = qrService.getQrPayload(card, settings);
         const prefix = `card-${String(i + 1).padStart(2, '0')}-${card.slug}`;
 
         const [frontRes, backRes] = await Promise.all([

@@ -28,18 +28,22 @@ import {
   PublicClaimPayload,
   SmartProfileNicheHighlights,
   SmartProfileThemeConfig,
-} from './types/qr';
+  UpiQrMode,
+} from '../types/qr';
 import { SmartCardRenderer } from './SmartCardRenderer';
 import { SmartThemeCustomizer } from './SmartThemeCustomizer';
+import { UpiQrModeToggle } from './UpiQrModeToggle';
 import {
+  buildUpiUrl,
   formatWebUrlInput,
+  getUpiPayeeFallback,
   isSafeImageSrc,
   isValidEmail,
   isValidPhone,
   isValidUpiId,
   normalizePhoneNumber,
   validateUrl,
-} from './validation';
+} from '../utils/validation';
 
 interface PublicCardEditFormProps {
   qr: DynamicQR;
@@ -102,10 +106,15 @@ export const PublicCardEditForm: React.FC<PublicCardEditFormProps> = ({
   const [redirectUrl, setRedirectUrl] = useState(() => qr.redirect.targetUrl || '');
   const [waName, setWaName] = useState(() => qr.clientName || qr.title || '');
   const [waNumber, setWaNumber] = useState(() => qr.whatsapp.phone || '');
+  const [upiMode, setUpiMode] = useState<UpiQrMode>(
+    () => qr.upi.upiMode || 'tapzo_page_redirect'
+  );
   const [upiName, setUpiName] = useState(
-    () => qr.upi.payeeName || qr.clientName || qr.title || ''
+    () => qr.upi.payeeName || (qr.upi.upiMode === 'direct_upi' ? '' : qr.clientName || qr.title || '')
   );
   const [upiIdInput, setUpiIdInput] = useState(() => qr.upi.upiId || '');
+  const [upiAmount, setUpiAmount] = useState(() => qr.upi.amount || '');
+  const [upiNote, setUpiNote] = useState(() => qr.upi.note || '');
 
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [formError, setFormError] = useState<string | null>(null);
@@ -142,11 +151,26 @@ export const PublicCardEditForm: React.FC<PublicCardEditFormProps> = ({
       },
       upi: {
         ...qr.upi,
-        payeeName: upiName.trim() || qr.upi.payeeName,
+        upiMode,
+        payeeName: upiName.trim(),
         upiId: upiIdInput.trim() || qr.upi.upiId,
+        amount: upiAmount.trim(),
+        note: upiNote.trim(),
       },
     };
-  }, [qr, profileForm, redirectTitle, redirectUrl, waName, waNumber, upiName, upiIdInput]);
+  }, [
+    qr,
+    profileForm,
+    redirectTitle,
+    redirectUrl,
+    waName,
+    waNumber,
+    upiMode,
+    upiName,
+    upiIdInput,
+    upiAmount,
+    upiNote,
+  ]);
 
   const clearFieldError = (key: string) => {
     setFieldErrors((prev) => {
@@ -407,8 +431,8 @@ export const PublicCardEditForm: React.FC<PublicCardEditFormProps> = ({
       }
     } else {
       const cleanName = upiName.trim();
-      if (!cleanName || /^unassigned(\s+card)?$/i.test(cleanName)) {
-        nextFieldErrors.upiName = 'Please enter your Name.';
+      if (upiMode !== 'direct_upi' && (!cleanName || /^unassigned(\s+card)?$/i.test(cleanName))) {
+        nextFieldErrors.upiName = 'Please enter your Payee Name.';
       }
 
       const cleanUpi = upiIdInput.trim();
@@ -418,11 +442,24 @@ export const PublicCardEditForm: React.FC<PublicCardEditFormProps> = ({
           'Enter a valid UPI ID containing "@" (e.g., business@icici or name@okaxis).';
       }
 
+      const cleanAmt = upiAmount.trim();
+      if (cleanAmt && (Number.isNaN(Number(cleanAmt)) || Number(cleanAmt) <= 0)) {
+        nextFieldErrors.upiAmount = 'Enter a valid positive amount or leave blank.';
+      }
+
       if (Object.keys(nextFieldErrors).length === 0) {
+        const fallbackDisplay =
+          cleanName && !/^unassigned(\s+card)?$/i.test(cleanName)
+            ? cleanName
+            : getUpiPayeeFallback(cleanUpi, '', qr.clientName || qr.title);
         payload = {
           mode: 'UPI_PAYMENT',
-          name: cleanName,
+          name: cleanName || fallbackDisplay,
+          payeeName: cleanName,
           upiId: cleanUpi,
+          upiMode,
+          amount: cleanAmt,
+          note: upiNote.trim(),
           cardTheme: profileForm.cardTheme,
           smartTheme: profileForm.smartTheme,
           nicheHighlights: profileForm.nicheHighlights,
@@ -1009,31 +1046,14 @@ export const PublicCardEditForm: React.FC<PublicCardEditFormProps> = ({
 
       {qr.mode === 'UPI_PAYMENT' && (
         <div className="space-y-4">
-          <div>
-            <label
-              htmlFor="edit-upi-name"
-              className="flex items-center gap-1.5 text-xs font-medium text-slate-200 mb-1.5"
-            >
-              <User className="w-3.5 h-3.5 text-[#60A5FA]" />
-              Name *
-            </label>
-            <input
-              id="edit-upi-name"
-              type="text"
-              value={upiName}
-              onChange={(e) => {
-                setUpiName(e.target.value);
-                clearFieldError('upiName');
-              }}
-              placeholder="e.g., Sharma Traders"
-              maxLength={120}
-              required
-              className={inputClass('upiName')}
-            />
-            {fieldErrors.upiName && (
-              <p className="mt-1 text-xs text-rose-400">{fieldErrors.upiName}</p>
-            )}
-          </div>
+          <UpiQrModeToggle
+            compact
+            value={upiMode}
+            onChange={(nextMode) => {
+              setUpiMode(nextMode);
+              clearFieldError('upiName');
+            }}
+          />
 
           <div>
             <label
@@ -1070,6 +1090,94 @@ export const PublicCardEditForm: React.FC<PublicCardEditFormProps> = ({
             {fieldErrors.upiIdInput && (
               <p className="mt-1 text-xs text-rose-400">{fieldErrors.upiIdInput}</p>
             )}
+          </div>
+
+          <div>
+            <label
+              htmlFor="edit-upi-name"
+              className="flex items-center gap-1.5 text-xs font-medium text-slate-200 mb-1.5"
+            >
+              <User className="w-3.5 h-3.5 text-[#60A5FA]" />
+              {upiMode === 'direct_upi' ? 'Payee Name (Optional)' : 'Payee Name *'}
+            </label>
+            <input
+              id="edit-upi-name"
+              type="text"
+              value={upiName}
+              onChange={(e) => {
+                setUpiName(e.target.value);
+                clearFieldError('upiName');
+              }}
+              placeholder={
+                upiMode === 'direct_upi'
+                  ? 'Optional — auto-falls back to handle or card title'
+                  : 'e.g., Sharma Traders'
+              }
+              maxLength={120}
+              required={upiMode !== 'direct_upi'}
+              className={inputClass('upiName')}
+            />
+            {fieldErrors.upiName && (
+              <p className="mt-1 text-xs text-rose-400">{fieldErrors.upiName}</p>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <div>
+              <label
+                htmlFor="edit-upi-amount"
+                className="block text-xs font-medium text-slate-200 mb-1.5"
+              >
+                Fixed Amount <span className="text-slate-500 font-normal">(Optional INR)</span>
+              </label>
+              <input
+                id="edit-upi-amount"
+                type="number"
+                min="0"
+                step="0.01"
+                value={upiAmount}
+                onChange={(e) => {
+                  setUpiAmount(e.target.value);
+                  clearFieldError('upiAmount');
+                }}
+                placeholder="Open amount"
+                className={inputClass('upiAmount', 'font-mono')}
+              />
+              {fieldErrors.upiAmount && (
+                <p className="mt-1 text-xs text-rose-400">{fieldErrors.upiAmount}</p>
+              )}
+            </div>
+            <div>
+              <label
+                htmlFor="edit-upi-note"
+                className="block text-xs font-medium text-slate-200 mb-1.5"
+              >
+                Payment Note <span className="text-slate-500 font-normal">(Optional)</span>
+              </label>
+              <input
+                id="edit-upi-note"
+                type="text"
+                value={upiNote}
+                onChange={(e) => setUpiNote(e.target.value)}
+                placeholder="e.g., Order / Bill"
+                maxLength={120}
+                className={inputClass()}
+              />
+            </div>
+          </div>
+
+          <div className="p-3 rounded-xl bg-[#060911] border border-slate-800 text-xs space-y-1">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-slate-400">
+                {upiMode === 'direct_upi'
+                  ? 'Direct UPI Payload (updated for new downloads/prints)'
+                  : 'TAPZO Page Redirect URI (/q/' + qr.slug + ')'}
+              </span>
+            </div>
+            <div className="font-mono text-slate-200 break-all">
+              {buildUpiUrl(upiIdInput, upiName, upiAmount, upiNote, qr.clientName || qr.title) ||
+                'Enter UPI ID to preview upi://pay link'}
+            </div>
           </div>
         </div>
       )}

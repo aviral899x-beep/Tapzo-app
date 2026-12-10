@@ -26,23 +26,24 @@ import {
   Wallet,
   Youtube,
 } from 'lucide-react';
-import { isQrUnclaimedOrUnassigned } from './qrService';
-import { DynamicQR } from './types/qr';
+import { isQrUnclaimedOrUnassigned } from '../services/qrService';
+import { DynamicQR } from '../types/qr';
 import {
   getButtonRadiusClass,
   hexWithAlpha,
   parseNicheCategoryList,
   resolveSafeCardPalette,
-} from './smartProfileThemes';
+} from '../utils/smartProfileThemes';
 import {
   buildMailtoUrl,
   buildTelUrl,
   buildUpiUrl,
   buildWhatsAppUrl,
   downloadVCard,
+  getUpiPayeeFallback,
   isSafeImageSrc,
   validateUrl,
-} from './validation';
+} from '../utils/validation';
 
 interface SmartCardRendererProps {
   qr: DynamicQR | null | undefined;
@@ -669,7 +670,18 @@ export const SmartCardRenderer: React.FC<SmartCardRendererProps> = ({
     }
 
     // UPI_PAYMENT
-    const upiUrl = buildUpiUrl(qr.upi.upiId, qr.upi.payeeName, qr.upi.amount, qr.upi.note);
+    const resolvedUpiPayee = getUpiPayeeFallback(
+      qr.upi.upiId,
+      qr.upi.payeeName,
+      qr.clientName || qr.title
+    );
+    const upiUrl = buildUpiUrl(
+      qr.upi.upiId,
+      qr.upi.payeeName,
+      qr.upi.amount,
+      qr.upi.note,
+      qr.clientName || qr.title
+    );
     return (
       <div
         className="min-h-full flex flex-col items-center justify-center py-4 px-3 sm:py-8 sm:px-4 transition-colors"
@@ -686,8 +698,10 @@ export const SmartCardRenderer: React.FC<SmartCardRendererProps> = ({
           {renderModeHeader(
             'TAPZO Pay',
             <Wallet className="w-5 h-5" />,
-            qr.upi.payeeName || qr.title,
-            'Instant UPI Payment Link'
+            qr.upi.payeeName || resolvedUpiPayee || qr.title,
+            qr.upi.upiMode === 'direct_upi'
+              ? 'Direct UPI Payment URI'
+              : 'Instant UPI Payment Link'
           )}
 
           <div className="p-6 space-y-4">

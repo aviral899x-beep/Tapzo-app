@@ -15,11 +15,12 @@ import {
   UserCheck,
   Wallet,
 } from 'lucide-react';
-import { InteractiveQRPreview } from './InteractiveQRPreview';
-import { PublicDomainWarningBanner } from './PublicDomainWarningBanner';
-import { SlugReferenceSheet } from './SlugReferenceSheet';
-import { SmartCardRenderer } from './SmartCardRenderer';
-import { SmartThemeCustomizer } from './SmartThemeCustomizer';
+import { InteractiveQRPreview } from '../components/InteractiveQRPreview';
+import { PublicDomainWarningBanner } from '../components/PublicDomainWarningBanner';
+import { SlugReferenceSheet } from '../components/SlugReferenceSheet';
+import { SmartCardRenderer } from '../components/SmartCardRenderer';
+import { SmartThemeCustomizer } from '../components/SmartThemeCustomizer';
+import { UpiQrModeToggle } from '../components/UpiQrModeToggle';
 import {
   createEmptyProfile,
   DEFAULT_AVATARS,
@@ -27,7 +28,7 @@ import {
   generateUniqueSlug,
   normalizeCustomization,
   qrService,
-} from './qrService';
+} from '../services/qrService';
 import {
   AppSettings,
   CardBillingType,
@@ -39,18 +40,20 @@ import {
   RedirectData,
   SmartProfileData,
   UpiData,
+  UpiQrMode,
   WhatsAppData,
-} from './types/qr';
-import { formatExpiryDate } from './subscription';
+} from '../types/qr';
+import { formatExpiryDate } from '../utils/subscription';
 import {
   buildUpiUrl,
   buildWhatsAppUrl,
+  getUpiPayeeFallback,
   isValidEmail,
   isValidPhone,
   isValidUpiId,
   normalizePhoneNumber,
   validateUrl,
-} from './validation';
+} from '../utils/validation';
 
 interface QRStudioViewProps {
   existingQr?: DynamicQR;
@@ -150,8 +153,17 @@ export const QRStudioView: React.FC<QRStudioViewProps> = ({
   );
   const [upi, setUpi] = useState<UpiData>(() =>
     existingQr?.upi
-      ? { ...existingQr.upi }
-      : { upiId: '', payeeName: '', amount: '', note: '' }
+      ? {
+          ...existingQr.upi,
+          upiMode: existingQr.upi.upiMode || 'tapzo_page_redirect',
+        }
+      : {
+          upiId: '',
+          payeeName: '',
+          amount: '',
+          note: '',
+          upiMode: 'tapzo_page_redirect',
+        }
   );
   const [customization, setCustomization] = useState<QRCustomization>(() =>
     existingQr?.customization
@@ -179,7 +191,10 @@ export const QRStudioView: React.FC<QRStudioViewProps> = ({
       setProfile({ ...existingQr.profile });
       setRedirect({ ...existingQr.redirect });
       setWhatsapp({ ...existingQr.whatsapp });
-      setUpi({ ...existingQr.upi });
+      setUpi({
+        ...existingQr.upi,
+        upiMode: existingQr.upi.upiMode || 'tapzo_page_redirect',
+      });
       setCustomization(normalizeCustomization(existingQr.customization));
       setErrors({});
     } else {
@@ -195,7 +210,13 @@ export const QRStudioView: React.FC<QRStudioViewProps> = ({
       setProfile(createEmptyProfile());
       setRedirect({ targetUrl: '', fallbackUrl: '' });
       setWhatsapp({ phone: '', message: '' });
-      setUpi({ upiId: '', payeeName: '', amount: '', note: '' });
+      setUpi({
+        upiId: '',
+        payeeName: '',
+        amount: '',
+        note: '',
+        upiMode: 'tapzo_page_redirect',
+      });
       setCustomization({ ...DEFAULT_CUSTOMIZATION });
       setErrors({});
     }
@@ -212,6 +233,26 @@ export const QRStudioView: React.FC<QRStudioViewProps> = ({
     () => qrService.getResolverUrl(slug, settings),
     [slug, settings]
   );
+
+  const encodedQrValue = useMemo(() => {
+    if (
+      mode === 'UPI_PAYMENT' &&
+      upi.upiMode === 'direct_upi' &&
+      isClaimed &&
+      isValidUpiId(upi.upiId)
+    ) {
+      return (
+        buildUpiUrl(
+          upi.upiId,
+          upi.payeeName,
+          upi.amount,
+          upi.note,
+          clientName || title
+        ) || resolverUrl
+      );
+    }
+    return resolverUrl;
+  }, [mode, upi, isClaimed, clientName, title, resolverUrl]);
 
   const draftHasDestination = useMemo(() => {
     switch (mode) {
@@ -240,10 +281,19 @@ export const QRStudioView: React.FC<QRStudioViewProps> = ({
     () => ({
       id: existingQr?.id || 'draft',
       slug,
-      title: title.trim() || profile.fullName.trim() || 'Untitled TAPZO QR',
+      title:
+        title.trim() ||
+        profile.fullName.trim() ||
+        (mode === 'UPI_PAYMENT' && upi.upiId.trim()
+          ? upi.payeeName.trim() || getUpiPayeeFallback(upi.upiId, '', clientName)
+          : '') ||
+        'Untitled TAPZO QR',
       clientName:
         clientName.trim() ||
         profile.fullName.trim() ||
+        (mode === 'UPI_PAYMENT' && upi.upiId.trim()
+          ? upi.payeeName.trim() || getUpiPayeeFallback(upi.upiId)
+          : '') ||
         (effectiveDraftClaimed ? 'Client' : 'Unassigned Card'),
       mode,
       status,
@@ -332,7 +382,14 @@ export const QRStudioView: React.FC<QRStudioViewProps> = ({
       return Object.keys(nextErrors).length === 0;
     }
 
-    if (!title.trim() && !(mode === 'SMART_PROFILE' && profile.fullName.trim())) {
+    const isDirectUpiMode =
+      mode === 'UPI_PAYMENT' && upi.upiMode === 'direct_upi';
+
+    if (
+      !title.trim() &&
+      !(mode === 'SMART_PROFILE' && profile.fullName.trim()) &&
+      !isDirectUpiMode
+    ) {
       nextErrors.title = 'Enter a card title or profile name.';
     }
 
@@ -391,8 +448,12 @@ export const QRStudioView: React.FC<QRStudioViewProps> = ({
       if (!isValidUpiId(upi.upiId)) {
         nextErrors.upiId = 'Enter a valid UPI ID (e.g. business@icici).';
       }
-      if (!upi.payeeName.trim()) {
-        nextErrors.payeeName = 'Payee name is required.';
+      if (upi.upiMode !== 'direct_upi' && !upi.payeeName.trim()) {
+        nextErrors.payeeName = 'Payee name is required in TAPZO Page mode.';
+      }
+      const cleanAmt = upi.amount.trim();
+      if (cleanAmt && (Number.isNaN(Number(cleanAmt)) || Number(cleanAmt) <= 0)) {
+        nextErrors.upiAmount = 'Enter a valid positive amount or leave blank.';
       }
     }
 
@@ -433,13 +494,20 @@ export const QRStudioView: React.FC<QRStudioViewProps> = ({
 
     const effectiveClaimed = isClaimed && hasDestination;
 
+    const upiAutoFallback =
+      mode === 'UPI_PAYMENT' && effectiveClaimed
+        ? upi.payeeName.trim() || getUpiPayeeFallback(upi.upiId, '', clientName || title)
+        : '';
+
     const resolvedTitle =
       title.trim() ||
       (mode === 'SMART_PROFILE' && profile.fullName.trim()
         ? `${profile.fullName.trim()} — Smart Card`
-        : !effectiveClaimed
-          ? `Pre-Printed Card — ${slug}`
-          : `TAPZO ${slug}`);
+        : mode === 'UPI_PAYMENT' && effectiveClaimed
+          ? upiAutoFallback || 'UPI Payment'
+          : !effectiveClaimed
+            ? `Pre-Printed Card — ${slug}`
+            : `TAPZO ${slug}`);
 
     setIsSaving(true);
     try {
@@ -450,6 +518,7 @@ export const QRStudioView: React.FC<QRStudioViewProps> = ({
           clientName:
             clientName.trim() ||
             profile.fullName.trim() ||
+            upiAutoFallback ||
             (effectiveClaimed ? 'TAPZO Client' : 'Unassigned Card'),
           mode,
           status,
@@ -493,7 +562,15 @@ export const QRStudioView: React.FC<QRStudioViewProps> = ({
           whatsapp: effectiveClaimed
             ? { ...whatsapp, phone: normalizePhoneNumber(whatsapp.phone) }
             : { phone: '', message: '' },
-          upi: effectiveClaimed ? upi : { upiId: '', payeeName: '', amount: '', note: '' },
+          upi: effectiveClaimed
+            ? { ...upi, upiMode: upi.upiMode || 'tapzo_page_redirect' }
+            : {
+                upiId: '',
+                payeeName: '',
+                amount: '',
+                note: '',
+                upiMode: upi.upiMode || 'tapzo_page_redirect',
+              },
           customization: normalizeCustomization(customization),
         },
         existingQr?.id
@@ -1203,6 +1280,19 @@ export const QRStudioView: React.FC<QRStudioViewProps> = ({
 
             {mode === 'UPI_PAYMENT' && (
               <div className="space-y-4">
+                <UpiQrModeToggle
+                  value={upi.upiMode || 'tapzo_page_redirect'}
+                  onChange={(nextUpiMode: UpiQrMode) => {
+                    setUpi((prev) => ({ ...prev, upiMode: nextUpiMode }));
+                    setErrors((prev) => {
+                      const copy = { ...prev };
+                      delete copy.payeeName;
+                      delete copy.title;
+                      return copy;
+                    });
+                  }}
+                />
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <label className="block text-xs font-medium text-slate-300 mb-1.5">
@@ -1219,13 +1309,19 @@ export const QRStudioView: React.FC<QRStudioViewProps> = ({
                   </div>
                   <div>
                     <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                      Payee Name *
+                      {upi.upiMode === 'direct_upi'
+                        ? 'Payee Name (Optional)'
+                        : 'Payee Name *'}
                     </label>
                     <input
                       type="text"
                       value={upi.payeeName}
                       onChange={(e) => setUpi({ ...upi, payeeName: e.target.value })}
-                      placeholder="TAPZO Technologies"
+                      placeholder={
+                        upi.upiMode === 'direct_upi'
+                          ? 'Optional — auto-falls back if blank'
+                          : 'TAPZO Technologies'
+                      }
                       className="w-full px-3.5 py-2 text-sm bg-[#060911] border border-slate-800 rounded-lg text-white focus:outline-none focus:border-[#3B82F6]"
                     />
                     {errors.payeeName && (
@@ -1245,6 +1341,9 @@ export const QRStudioView: React.FC<QRStudioViewProps> = ({
                       placeholder="Leave blank for open amount"
                       className="w-full px-3.5 py-2 text-sm font-mono bg-[#060911] border border-slate-800 rounded-lg text-white focus:outline-none focus:border-[#3B82F6]"
                     />
+                    {errors.upiAmount && (
+                      <p className="mt-1 text-xs text-rose-400">{errors.upiAmount}</p>
+                    )}
                   </div>
                   <div>
                     <label className="block text-xs font-medium text-slate-300 mb-1.5">
@@ -1259,11 +1358,21 @@ export const QRStudioView: React.FC<QRStudioViewProps> = ({
                     />
                   </div>
                 </div>
-                <div className="p-3 rounded-lg bg-[#060911] border border-slate-800 text-xs">
-                  <div className="text-slate-500 mb-1">Generated UPI URI</div>
+
+                <div className="p-3 rounded-lg bg-[#060911] border border-slate-800 text-xs space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-500">
+                      {upi.upiMode === 'direct_upi'
+                        ? 'Encoded QR Payload (Direct UPI)'
+                        : 'Generated UPI URI (via /q/:slug auto-redirect)'}
+                    </span>
+                    <span className="font-mono text-[10px] text-[#60A5FA]">
+                      {upi.upiMode === 'direct_upi' ? 'upi://pay' : `/q/${slug}`}
+                    </span>
+                  </div>
                   <div className="font-mono text-slate-200 break-all">
-                    {buildUpiUrl(upi.upiId, upi.payeeName, upi.amount, upi.note) ||
-                      'Enter UPI ID & Payee Name'}
+                    {buildUpiUrl(upi.upiId, upi.payeeName, upi.amount, upi.note, clientName || title) ||
+                      'Enter UPI ID to preview upi://pay link'}
                   </div>
                 </div>
               </div>
@@ -1325,7 +1434,7 @@ export const QRStudioView: React.FC<QRStudioViewProps> = ({
             {previewTab === 'qr' ? (
               <div className="p-4">
                 <InteractiveQRPreview
-                  resolverUrl={resolverUrl}
+                  resolverUrl={encodedQrValue}
                   slug={slug}
                   defaultCaption={profile.company || title || slug}
                   customization={customization}

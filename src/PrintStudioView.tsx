@@ -14,20 +14,20 @@ import {
   ShieldCheck,
   SlidersHorizontal,
 } from 'lucide-react';
-import { PublicDomainWarningBanner } from './PublicDomainWarningBanner';
-import { QRCodeGraphic } from './QRCodeGraphic';
-import { SlugReferenceSheet } from './SlugReferenceSheet';
-import { qrService, serializeQrStyleJson } from './qrService';
-import { AppSettings, DynamicQR, QRBatch } from './types/qr';
+import { PublicDomainWarningBanner } from '../components/PublicDomainWarningBanner';
+import { QRCodeGraphic } from '../components/QRCodeGraphic';
+import { SlugReferenceSheet } from '../components/SlugReferenceSheet';
+import { qrService, serializeQrStyleJson } from '../services/qrService';
+import { AppSettings, DynamicQR, QRBatch } from '../types/qr';
 import {
   buildQRPngBlob,
   buildQRSvgString,
   downloadQRPng,
   downloadQRSvg,
   resolveQRStyle,
-} from './qrExport';
-import { getBackdropAdjustedContrast, getHexContrastRatio, validateUrl } from './validation';
-import { createZipBlob, triggerBlobDownload, ZipEntryInput } from './zipExport';
+} from '../utils/qrExport';
+import { getBackdropAdjustedContrast, getHexContrastRatio, validateUrl } from '../utils/validation';
+import { createZipBlob, triggerBlobDownload, ZipEntryInput } from '../utils/zipExport';
 
 interface PrintStudioViewProps {
   qrs: DynamicQR[];
@@ -135,7 +135,7 @@ export const PrintStudioView: React.FC<PrintStudioViewProps> = ({
 
   const prePrintChecks: PrePrintCheckItem[] = useMemo(() => {
     return selectedQrs.map((qr) => {
-      const resolverUrl = qrService.getResolverUrl(qr.slug, settings);
+      const resolverUrl = qrService.getQrPayload(qr, settings);
       const styleJson = getStyleJson(qr);
       const style = resolveQRStyle(
         qr.customization,
@@ -158,10 +158,19 @@ export const PrintStudioView: React.FC<PrintStudioViewProps> = ({
             })
           : contrast;
       const minContrast = Math.min(contrast, eyeContrast, secondaryContrast);
-      const urlCheck = validateUrl(resolverUrl, ['https:', 'http:'], false);
+      const isDirectUpiPayload =
+        qr.mode === 'UPI_PAYMENT' &&
+        qr.upi?.upiMode === 'direct_upi' &&
+        resolverUrl.toLowerCase().startsWith('upi://pay?');
+      const urlCheck = isDirectUpiPayload
+        ? { valid: true }
+        : validateUrl(resolverUrl, ['https:', 'http:'], false);
 
       const warnings: string[] = [];
-      if (!urlCheck.valid || !resolverUrl.includes(`/q/${qr.slug}`)) {
+      if (
+        !urlCheck.valid ||
+        (!isDirectUpiPayload && !resolverUrl.includes(`/q/${qr.slug}`))
+      ) {
         warnings.push('Invalid resolver URL');
       }
       if (qr.status === 'PAUSED') {
@@ -200,7 +209,7 @@ export const PrintStudioView: React.FC<PrintStudioViewProps> = ({
     if (selectedQrs.length === 0) return;
     if (selectedQrs.length === 1) {
       const qr = selectedQrs[0];
-      const resolverUrl = qrService.getResolverUrl(qr.slug, settings);
+      const resolverUrl = qrService.getQrPayload(qr, settings);
       downloadQRSvg(
         resolverUrl,
         qr.customization,
@@ -214,7 +223,7 @@ export const PrintStudioView: React.FC<PrintStudioViewProps> = ({
 
     const encoder = new TextEncoder();
     const entries: ZipEntryInput[] = selectedQrs.map((qr) => {
-      const resolverUrl = qrService.getResolverUrl(qr.slug, settings);
+      const resolverUrl = qrService.getQrPayload(qr, settings);
       const svgString = buildQRSvgString(
         resolverUrl,
         qr.customization,
@@ -238,7 +247,7 @@ export const PrintStudioView: React.FC<PrintStudioViewProps> = ({
     if (selectedQrs.length === 0) return;
     if (selectedQrs.length === 1) {
       const qr = selectedQrs[0];
-      const resolverUrl = qrService.getResolverUrl(qr.slug, settings);
+      const resolverUrl = qrService.getQrPayload(qr, settings);
       await downloadQRPng(
         resolverUrl,
         qr.customization,
@@ -255,7 +264,7 @@ export const PrintStudioView: React.FC<PrintStudioViewProps> = ({
     for (let i = 0; i < selectedQrs.length; i++) {
       const qr = selectedQrs[i];
       setExportStatus(`Packing PNG ${i + 1} of ${selectedQrs.length}...`);
-      const resolverUrl = qrService.getResolverUrl(qr.slug, settings);
+      const resolverUrl = qrService.getQrPayload(qr, settings);
       const blob = await buildQRPngBlob(
         resolverUrl,
         qr.customization,
@@ -767,7 +776,7 @@ export const PrintStudioView: React.FC<PrintStudioViewProps> = ({
             }`}
           >
             {selectedQrs.map((qr) => {
-              const resolverUrl = qrService.getResolverUrl(qr.slug, settings);
+              const resolverUrl = qrService.getQrPayload(qr, settings);
               const styleJson = getStyleJson(qr);
               return (
                 <div
@@ -809,7 +818,7 @@ export const PrintStudioView: React.FC<PrintStudioViewProps> = ({
           /* CR80 Smart Business Card Sheet (85.6mm x 54mm physical dimensions on print) */
           <div className={`grid grid-cols-1 md:grid-cols-2 ${gapClass} print:flex print:flex-wrap print:gap-[6mm]`}>
             {selectedQrs.map((qr) => {
-              const resolverUrl = qrService.getResolverUrl(qr.slug, settings);
+              const resolverUrl = qrService.getQrPayload(qr, settings);
               const styleJson = getStyleJson(qr);
               const resolvedStyle = resolveQRStyle(
                 qr.customization,
