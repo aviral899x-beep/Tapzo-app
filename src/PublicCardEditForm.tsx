@@ -28,7 +28,7 @@ import {
   PublicClaimPayload,
   SmartProfileNicheHighlights,
   SmartProfileThemeConfig,
-} from '../types/qr';
+} from './types/qr';
 import { SmartCardRenderer } from './SmartCardRenderer';
 import { SmartThemeCustomizer } from './SmartThemeCustomizer';
 import {
@@ -39,7 +39,7 @@ import {
   isValidUpiId,
   normalizePhoneNumber,
   validateUrl,
-} from '../utils/validation';
+} from './validation';
 
 interface PublicCardEditFormProps {
   qr: DynamicQR;
