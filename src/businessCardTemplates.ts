@@ -7,7 +7,7 @@ import {
   BusinessCardShape,
   BusinessCardSide,
   CustomBusinessCardTemplate,
-} from '../types/qr';
+} from './types/qr';
 
 export const BUILTIN_BUSINESS_CARD_TEMPLATES: BuiltInBusinessCardTemplate[] = [
   {
