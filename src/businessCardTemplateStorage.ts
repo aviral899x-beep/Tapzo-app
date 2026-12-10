@@ -1,5 +1,5 @@
-import { supabase } from '../services/supabaseClient';
-import { CustomBusinessCardTemplate } from '../types/qr';
+import { supabase } from './supabaseClient';
+import { CustomBusinessCardTemplate } from './types/qr';
 
 const DB_NAME = 'tapzo_business_card_templates_v1';
 const DB_VERSION = 1;
