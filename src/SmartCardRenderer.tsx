@@ -26,14 +26,14 @@ import {
   Wallet,
   Youtube,
 } from 'lucide-react';
-import { isQrUnclaimedOrUnassigned } from '../services/qrService';
-import { DynamicQR } from '../types/qr';
+import { isQrUnclaimedOrUnassigned } from './qrService';
+import { DynamicQR } from './types/qr';
 import {
   getButtonRadiusClass,
   hexWithAlpha,
   parseNicheCategoryList,
   resolveSafeCardPalette,
-} from '../utils/smartProfileThemes';
+} from './smartProfileThemes';
 import {
   buildMailtoUrl,
   buildTelUrl,
@@ -43,7 +43,7 @@ import {
   getUpiPayeeFallback,
   isSafeImageSrc,
   validateUrl,
-} from '../utils/validation';
+} from './validation';
 
 interface SmartCardRendererProps {
   qr: DynamicQR | null | undefined;
