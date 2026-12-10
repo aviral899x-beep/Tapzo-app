@@ -1,5 +1,5 @@
-import { supabase } from '../services/supabaseClient';
-import { SavedCardTemplate } from '../types/qr';
+import { supabase } from './supabaseClient';
+import { SavedCardTemplate } from './types/qr';
 
 const DB_NAME = 'tapzo_card_studio_v1';
 const DB_VERSION = 1;
