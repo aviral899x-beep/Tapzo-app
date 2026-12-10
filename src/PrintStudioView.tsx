@@ -14,20 +14,20 @@ import {
   ShieldCheck,
   SlidersHorizontal,
 } from 'lucide-react';
-import { PublicDomainWarningBanner } from '../components/PublicDomainWarningBanner';
-import { QRCodeGraphic } from '../components/QRCodeGraphic';
-import { SlugReferenceSheet } from '../components/SlugReferenceSheet';
-import { qrService, serializeQrStyleJson } from '../services/qrService';
-import { AppSettings, DynamicQR, QRBatch } from '../types/qr';
+import { PublicDomainWarningBanner } from './PublicDomainWarningBanner';
+import { QRCodeGraphic } from './QRCodeGraphic';
+import { SlugReferenceSheet } from './SlugReferenceSheet';
+import { qrService, serializeQrStyleJson } from './qrService';
+import { AppSettings, DynamicQR, QRBatch } from './types/qr';
 import {
   buildQRPngBlob,
   buildQRSvgString,
   downloadQRPng,
   downloadQRSvg,
   resolveQRStyle,
-} from '../utils/qrExport';
-import { getBackdropAdjustedContrast, getHexContrastRatio, validateUrl } from '../utils/validation';
-import { createZipBlob, triggerBlobDownload, ZipEntryInput } from '../utils/zipExport';
+} from './qrExport';
+import { getBackdropAdjustedContrast, getHexContrastRatio, validateUrl } from './validation';
+import { createZipBlob, triggerBlobDownload, ZipEntryInput } from './zipExport';
 
 interface PrintStudioViewProps {
   qrs: DynamicQR[];
