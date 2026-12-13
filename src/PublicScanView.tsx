@@ -41,13 +41,13 @@ import {
   X,
   Youtube,
 } from 'lucide-react';
-import { ForgotPinPanel } from '../components/ForgotPinPanel';
-import { PublicCardEditForm } from '../components/PublicCardEditForm';
-import { QRCodeGraphic } from '../components/QRCodeGraphic';
-import { SmartCardRenderer } from '../components/SmartCardRenderer';
-import { SmartThemeCustomizer } from '../components/SmartThemeCustomizer';
-import { UpiQrModeToggle } from '../components/UpiQrModeToggle';
-import { isQrUnclaimedOrUnassigned, qrService } from '../services/qrService';
+import { ForgotPinPanel } from './ForgotPinPanel';
+import { PublicCardEditForm } from './PublicCardEditForm';
+import { QRCodeGraphic } from './QRCodeGraphic';
+import { SmartCardRenderer } from './SmartCardRenderer';
+import { SmartThemeCustomizer } from './SmartThemeCustomizer';
+import { UpiQrModeToggle } from './UpiQrModeToggle';
+import { isQrUnclaimedOrUnassigned, qrService } from './qrService';
 import {
   CardTheme,
   DynamicQR,
@@ -59,9 +59,9 @@ import {
   SmartProfileNicheHighlights,
   SmartProfileThemeConfig,
   UpiQrMode,
-} from '../types/qr';
-import { isValidFourDigitPin } from '../utils/pinAuth';
-import { downloadQRPng, downloadQRSvg } from '../utils/qrExport';
+} from './types/qr';
+import { isValidFourDigitPin } from './pinAuth';
+import { downloadQRPng, downloadQRSvg } from './qrExport';
 import {
   DEFAULT_RENEWAL_PRICING,
   formatExpiryDate,
@@ -73,7 +73,7 @@ import {
   normalizeUtrNumber,
   RENEWAL_PLANS,
   UTR_PAYMENT_INSTRUCTION,
-} from '../utils/subscription';
+} from './subscription';
 import {
   buildUpiUrl,
   buildWhatsAppUrl,
@@ -91,7 +91,7 @@ import {
   validateRenewalClientName,
   validateRenewalTransactionRef,
   validateUrl,
-} from '../utils/validation';
+} from './validation';
 
 interface PublicScanViewProps {
   slug: string;
