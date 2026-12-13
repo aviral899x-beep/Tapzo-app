@@ -31,19 +31,19 @@ import {
   UpiQrMode,
   WhatsAppApiSettings,
   WhatsAppData,
-} from '../types/qr';
+} from './types/qr';
 import {
   normalizeCardTheme,
   sanitizeNicheHighlights,
   sanitizeSmartProfileThemeConfig,
-} from '../utils/smartProfileThemes';
-import { dispatchBrowserPushNotification, getTierLabel } from '../utils/notifications';
+} from './smartProfileThemes';
+import { dispatchBrowserPushNotification, getTierLabel } from './notifications';
 import {
   generatePinSalt,
   hashFourDigitPin,
   isValidFourDigitPin,
   verifyFourDigitPin,
-} from '../utils/pinAuth';
+} from './pinAuth';
 import {
   addDaysIso,
   addMonthsIso,
@@ -59,7 +59,7 @@ import {
   normalizeRenewalPricing,
   normalizeUtrNumber,
   renderExpiryAlertMessage,
-} from '../utils/subscription';
+} from './subscription';
 import {
   buildUpiUrl,
   buildWhatsAppUrl,
@@ -78,7 +78,7 @@ import {
   validateRenewalClientName,
   validateRenewalTransactionRef,
   validateUrl,
-} from '../utils/validation';
+} from './validation';
 import { supabase } from './supabaseClient';
 
 const LOCAL_PREF_KEYS = {
