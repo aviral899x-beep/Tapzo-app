@@ -27,12 +27,12 @@ import {
   Trash2,
   UserCheck,
 } from 'lucide-react';
-import { AdminResetPinModal } from './AdminResetPinModal';
-import { ConfirmModal } from './ConfirmModal';
-import { CustomValidityModal } from './CustomValidityModal';
-import { QRCodeGraphic } from './QRCodeGraphic';
-import { QuickAssignModal } from './QuickAssignModal';
-import { qrService } from './qrService';
+import { AdminResetPinModal } from '../components/AdminResetPinModal';
+import { ConfirmModal } from '../components/ConfirmModal';
+import { CustomValidityModal } from '../components/CustomValidityModal';
+import { QRCodeGraphic } from '../components/QRCodeGraphic';
+import { QuickAssignModal } from '../components/QuickAssignModal';
+import { qrService } from '../services/qrService';
 import {
   AppSettings,
   DynamicQR,
@@ -41,8 +41,8 @@ import {
   RenewalNotification,
   RenewalPlanKey,
   ScanLog,
-} from './types/qr';
-import { downloadQRPng, downloadQRSvg } from './qrExport';
+} from '../types/qr';
+import { downloadQRPng, downloadQRSvg } from '../utils/qrExport';
 import {
   buildRenewalApprovalEmailHref,
   formatExpiryDate,
@@ -50,7 +50,7 @@ import {
   getDaysUntilExpiry,
   getSubscriptionDisplayStatus,
   isSubscriptionExpiringSoon,
-} from './subscription';
+} from '../utils/subscription';
 
 interface DashboardViewProps {
   qrs: DynamicQR[];
@@ -549,8 +549,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 Subscription Renewal Notifications
               </h2>
               <p className="text-xs text-slate-400 mt-0.5">
-                Manual UPI payment confirmations submitted by clients on expired or paused TAPZO
-                cards.
+                National (UPI) and International payment confirmations submitted by clients on
+                expired or paused TAPZO cards.
               </p>
             </div>
             <span className="text-xs text-slate-400 tabular-nums">
@@ -563,94 +563,110 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <Bell className="w-8 h-8 text-[#60A5FA] mx-auto" />
               <div className="text-sm font-semibold text-white">No Renewal Notifications Yet</div>
               <p className="text-xs text-slate-400 max-w-md mx-auto">
-                Notifications appear here only after a client completes payment, enters their UTR
-                number, Name or Email, and Client UPI ID on the TAPZO Renewal screen, and clicks
-                &ldquo;Confirm Payment Submitted&rdquo;.
+                Notifications appear here only after a client completes National (UPI) or
+                International payment, enters their details and transaction reference on the TAPZO
+                Renewal screen, and clicks &ldquo;Confirm Payment Submitted&rdquo;.
               </p>
             </div>
           ) : (
             <div className="divide-y divide-slate-800/80">
-              {renewalNotifications.map((notif) => (
-                <div
-                  key={notif.id}
-                  className="px-5 py-4 flex flex-col md:flex-row md:items-center justify-between gap-4 hover:bg-blue-500/5"
-                >
-                  <div className="space-y-1.5 min-w-0">
-                    <div className="flex flex-wrap items-center gap-2 text-xs">
-                      <span className="font-semibold text-white text-sm">{notif.cardName}</span>
-                      <span className="text-slate-500">·</span>
-                      <span className="font-mono text-[#60A5FA]">{notif.slug}</span>
-                      <span className="text-slate-500">·</span>
-                      <span
-                        className={`font-semibold ${
-                          notif.status === 'APPROVED' ? 'text-emerald-400' : 'text-amber-300'
-                        }`}
-                      >
-                        {notif.status === 'APPROVED' ? 'Approved & Extended' : 'Pending Verification'}
-                      </span>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-x-6 gap-y-1 text-xs text-slate-300 pt-1">
-                      <div>
-                        <span className="text-slate-500">Client Name / Email: </span>
-                        <span className="text-white font-medium">{notif.clientNameOrEmail}</span>
-                      </div>
-                      <div>
-                        <span className="text-slate-500">Client UPI ID: </span>
+              {renewalNotifications.map((notif) => {
+                const isIntl = notif.paymentMethod === 'international';
+                const displayClientName = notif.clientName || notif.clientNameOrEmail;
+                return (
+                  <div
+                    key={notif.id}
+                    className="px-5 py-4 flex flex-col md:flex-row md:items-center justify-between gap-4 hover:bg-blue-500/5"
+                  >
+                    <div className="space-y-1.5 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <span className="font-semibold text-white text-sm">{notif.cardName}</span>
+                        <span className="text-slate-500">·</span>
+                        <span className="font-mono text-[#60A5FA]">{notif.slug}</span>
+                        <span className="text-slate-500">·</span>
+                        <span className="font-semibold text-slate-200">
+                          {isIntl ? 'International' : 'National · UPI'}
+                        </span>
+                        <span className="text-slate-500">·</span>
                         <span
-                          className={`font-mono font-semibold ${
-                            notif.clientUpiId ? 'text-emerald-300' : 'text-slate-500'
+                          className={`font-semibold ${
+                            notif.status === 'APPROVED' ? 'text-emerald-400' : 'text-amber-300'
                           }`}
                         >
-                          {notif.clientUpiId || 'Not recorded'}
+                          {notif.status === 'APPROVED'
+                            ? 'Approved & Extended'
+                            : 'Pending Verification'}
                         </span>
                       </div>
-                      <div>
-                        <span className="text-slate-500">UTR Number: </span>
-                        <span className="font-mono font-semibold text-[#60A5FA]">
-                          {notif.utrNumber}
-                        </span>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-x-6 gap-y-1.5 text-xs text-slate-300 pt-1">
+                        <div className="min-w-0">
+                          <span className="text-slate-500">Client: </span>
+                          <span className="text-white font-medium">{displayClientName}</span>
+                          {notif.clientEmail && (
+                            <div className="text-[11px] font-mono text-slate-400 truncate">
+                              {notif.clientEmail}
+                            </div>
+                          )}
+                        </div>
+                        <div>
+                          <span className="text-slate-500">Client UPI ID: </span>
+                          <span
+                            className={`font-mono font-semibold ${
+                              notif.clientUpiId ? 'text-emerald-300' : 'text-slate-500'
+                            }`}
+                          >
+                            {notif.clientUpiId ||
+                              (isIntl ? 'N/A (International)' : 'Not recorded')}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-slate-500">Transaction Ref / UTR: </span>
+                          <span className="font-mono font-semibold text-[#60A5FA]">
+                            {notif.utrNumber}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-slate-500">Plan &amp; Amount: </span>
+                          <span className="text-white font-semibold tabular-nums">
+                            {notif.planLabel} ({formatInrPrice(notif.price)})
+                          </span>
+                        </div>
                       </div>
-                      <div>
-                        <span className="text-slate-500">Plan: </span>
-                        <span className="text-white font-semibold tabular-nums">
-                          {notif.planLabel} ({formatInrPrice(notif.price)})
-                        </span>
+
+                      <div className="text-[11px] text-slate-500 tabular-nums">
+                        Submitted {new Date(notif.createdAt).toLocaleString()}
+                        {notif.approvedAt
+                          ? ` · Approved ${new Date(notif.approvedAt).toLocaleString()}`
+                          : ''}
                       </div>
                     </div>
 
-                    <div className="text-[11px] text-slate-500 tabular-nums">
-                      Submitted {new Date(notif.createdAt).toLocaleString()}
-                      {notif.approvedAt
-                        ? ` · Approved ${new Date(notif.approvedAt).toLocaleString()}`
-                        : ''}
+                    <div className="flex items-center gap-2 shrink-0">
+                      {notif.status === 'PENDING' ? (
+                        <button
+                          type="button"
+                          disabled={approvingNotifId === notif.id}
+                          onClick={() => void handleApproveNotification(notif)}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60"
+                        >
+                          {approvingNotifId === notif.id ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                          )}
+                          Approve &amp; Extend
+                        </button>
+                      ) : (
+                        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-400">
+                          <CheckCircle2 className="w-4 h-4" />
+                          Approved
+                        </span>
+                      )}
                     </div>
                   </div>
-
-                  <div className="flex items-center gap-2 shrink-0">
-                    {notif.status === 'PENDING' ? (
-                      <button
-                        type="button"
-                        disabled={approvingNotifId === notif.id}
-                        onClick={() => void handleApproveNotification(notif)}
-                        className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60"
-                      >
-                        {approvingNotifId === notif.id ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        ) : (
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                        )}
-                        Approve &amp; Extend
-                      </button>
-                    ) : (
-                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-400">
-                        <CheckCircle2 className="w-4 h-4" />
-                        Approved
-                      </span>
-                    )}
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>

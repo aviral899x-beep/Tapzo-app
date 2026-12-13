@@ -3,7 +3,7 @@ import {
   RenewalNotification,
   RenewalPlanKey,
   RenewalPricing,
-} from './types/qr';
+} from '../types/qr';
 import { isValidEmail } from './validation';
 
 export const DEFAULT_RENEWAL_PRICING: RenewalPricing = {
@@ -17,7 +17,10 @@ export const DEFAULT_EXPIRY_ALERT_TEMPLATE =
   'Hello {shop_name}, your TAPZO card "{card_name}" ({slug}) expired on {expiry_date}. Please complete your renewal to reactivate live scans.';
 
 export const UTR_PAYMENT_INSTRUCTION =
-  'After completing payment in your UPI app, enter the UTR number from your payment receipt, your Name or Email, and the UPI ID you paid from.';
+  'After completing payment in your UPI app, enter your Name, optional Email, the UPI ID you paid from, and your UTR / Transaction Reference ID.';
+
+export const INTERNATIONAL_PAYMENT_INSTRUCTION =
+  'After completing your international payment using the configured gateway link or ID above, enter your Name, optional Email, and your Transaction Reference ID below.';
 
 export const RENEWAL_PLANS: Array<{
   key: RenewalPlanKey;
@@ -183,14 +186,19 @@ export function buildRenewalApprovalEmailHref(
   const trimmed = adminEmail.trim();
   if (!trimmed || !isValidEmail(trimmed)) return '';
   const subject = `[TAPZO Renewal Approved] ${notification.cardName} (${notification.slug})`;
+  const modeLabel =
+    notification.paymentMethod === 'international' ? 'International Payment' : 'National Payment (UPI)';
+  const clientName = notification.clientName || notification.clientNameOrEmail;
   const body = [
     'TAPZO Subscription Renewal Approved',
     '-----------------------------------',
     `Card Name: ${notification.cardName}`,
     `Slug: ${notification.slug}`,
-    `Client Name / Email: ${notification.clientNameOrEmail}`,
+    `Payment Mode: ${modeLabel}`,
+    `Client Name: ${clientName}`,
+    notification.clientEmail ? `Client Email: ${notification.clientEmail}` : '',
     notification.clientUpiId ? `Client UPI ID: ${notification.clientUpiId}` : '',
-    `UTR Number: ${notification.utrNumber}`,
+    `Transaction Reference / UTR: ${notification.utrNumber}`,
     `Plan Approved: ${notification.planLabel} (${formatInrPrice(notification.price)})`,
     `New Expiry Date: ${formatExpiryDate(newExpiryIso)}`,
     `Approved At: ${new Date().toLocaleString()}`,
@@ -203,7 +211,7 @@ export function buildRenewalApprovalEmailHref(
 
 export function isValidUtrNumber(raw: string): boolean {
   const cleaned = raw.trim();
-  return /^[a-zA-Z0-9_-]{6,40}$/.test(cleaned);
+  return /^[a-zA-Z0-9_-]{6,48}$/.test(cleaned);
 }
 
 export function normalizeUtrNumber(raw: string): string {

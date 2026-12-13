@@ -10,6 +10,7 @@ import {
   CheckCircle2,
   Copy,
   CreditCard,
+  Download,
   Edit3,
   ExternalLink,
   Eye,
@@ -40,48 +41,57 @@ import {
   X,
   Youtube,
 } from 'lucide-react';
-import { ForgotPinPanel } from './ForgotPinPanel';
-import { PublicCardEditForm } from './PublicCardEditForm';
-import { SmartCardRenderer } from './SmartCardRenderer';
-import { SmartThemeCustomizer } from './SmartThemeCustomizer';
-import { UpiQrModeToggle } from './UpiQrModeToggle';
-import { isQrUnclaimedOrUnassigned, qrService } from './qrService';
+import { ForgotPinPanel } from '../components/ForgotPinPanel';
+import { PublicCardEditForm } from '../components/PublicCardEditForm';
+import { QRCodeGraphic } from '../components/QRCodeGraphic';
+import { SmartCardRenderer } from '../components/SmartCardRenderer';
+import { SmartThemeCustomizer } from '../components/SmartThemeCustomizer';
+import { UpiQrModeToggle } from '../components/UpiQrModeToggle';
+import { isQrUnclaimedOrUnassigned, qrService } from '../services/qrService';
 import {
   CardTheme,
   DynamicQR,
   PublicClaimPayload,
   PublicRenewalSettings,
   RenewalNotification,
+  RenewalPaymentMethod,
   RenewalPlanKey,
   SmartProfileNicheHighlights,
   SmartProfileThemeConfig,
   UpiQrMode,
-} from './types/qr';
-import { isValidFourDigitPin } from './pinAuth';
+} from '../types/qr';
+import { isValidFourDigitPin } from '../utils/pinAuth';
+import { downloadQRPng, downloadQRSvg } from '../utils/qrExport';
 import {
   DEFAULT_RENEWAL_PRICING,
   formatExpiryDate,
   formatInrPrice,
   getQrCardDisplayName,
   getQrShopDisplayName,
+  INTERNATIONAL_PAYMENT_INSTRUCTION,
   isSubscriptionExpired,
-  isValidUtrNumber,
   normalizeUtrNumber,
   RENEWAL_PLANS,
   UTR_PAYMENT_INSTRUCTION,
-} from './subscription';
+} from '../utils/subscription';
 import {
   buildUpiUrl,
   buildWhatsAppUrl,
+  classifyInternationalPaymentGateway,
+  copyTextToClipboard,
   formatWebUrlInput,
   getUpiPayeeFallback,
   isSafeImageSrc,
   isValidEmail,
   isValidPhone,
+  isValidRenewalClientUpiId,
   isValidUpiId,
   normalizePhoneNumber,
+  validateRenewalClientEmail,
+  validateRenewalClientName,
+  validateRenewalTransactionRef,
   validateUrl,
-} from './validation';
+} from '../utils/validation';
 
 interface PublicScanViewProps {
   slug: string;
@@ -176,6 +186,26 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
   const [isActivating, setIsActivating] = useState(false);
   const [justActivatedNotice, setJustActivatedNotice] = useState<string | null>(null);
   const [showActivationCardPreview, setShowActivationCardPreview] = useState(false);
+  const [copiedActivationPayload, setCopiedActivationPayload] = useState(false);
+
+  const liveActivationDirectUpiUri = useMemo(() => {
+    if (!isValidUpiId(upiIdInput)) return '';
+    return buildUpiUrl(
+      upiIdInput,
+      upiName,
+      upiAmount,
+      upiNote,
+      qr?.clientName || qr?.title
+    );
+  }, [upiIdInput, upiName, upiAmount, upiNote, qr?.clientName, qr?.title]);
+
+  const liveActivationQrPayload = useMemo(() => {
+    if (!qr) return '';
+    if (qr.mode === 'UPI_PAYMENT' && upiMode === 'direct_upi') {
+      return liveActivationDirectUpiUri;
+    }
+    return qrService.getResolverUrl(qr.slug);
+  }, [qr, upiMode, liveActivationDirectUpiUri]);
 
   const activationPreviewQr = useMemo<DynamicQR | null>(() => {
     if (!qr) return null;
@@ -262,17 +292,23 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
     organizationName: 'TAPZO',
     adminWhatsapp: '',
     adminUpiId: '',
+    internationalPaymentGateway: '',
     renewalPricing: DEFAULT_RENEWAL_PRICING,
   });
   const [selectedPlanKey, setSelectedPlanKey] = useState<RenewalPlanKey>('6_MONTHS');
+  const [renewalPaymentMethod, setRenewalPaymentMethod] =
+    useState<RenewalPaymentMethod>('national_upi');
   const [utrNumber, setUtrNumber] = useState('');
-  const [renewalClientInput, setRenewalClientInput] = useState('');
+  const [renewalClientName, setRenewalClientName] = useState('');
+  const [renewalClientEmail, setRenewalClientEmail] = useState('');
   const [renewalClientUpi, setRenewalClientUpi] = useState('');
   const [renewalUpiError, setRenewalUpiError] = useState<string | null>(null);
+  const [renewalFieldErrors, setRenewalFieldErrors] = useState<Record<string, string>>({});
   const [renewalError, setRenewalError] = useState<string | null>(null);
   const [isSubmittingRenewal, setIsSubmittingRenewal] = useState(false);
   const [submittedRenewal, setSubmittedRenewal] = useState<RenewalNotification | null>(null);
   const [copiedAdminUpi, setCopiedAdminUpi] = useState(false);
+  const [copiedIntlGateway, setCopiedIntlGateway] = useState(false);
   const renewalSubmitLockRef = useRef(false);
 
   const isMobileDevice = useMemo(() => detectMobileBrowser(), []);
@@ -318,9 +354,12 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
     setSignInPin('');
     setSignInError(null);
     setShowSignInForgotPin(false);
+    setRenewalPaymentMethod('national_upi');
     setRenewalUpiError(null);
+    setRenewalFieldErrors({});
     setRenewalError(null);
     setSubmittedRenewal(null);
+    setCopiedIntlGateway(false);
     renewalSubmitLockRef.current = false;
     setOwnerAuthOpen(false);
     setOwnerPin('');
@@ -769,14 +808,16 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
             }
           : {}),
       });
+      const isDirectUpiActivated =
+        result.qr.mode === 'UPI_PAYMENT' && result.qr.upi?.upiMode === 'direct_upi';
       setQr(result.qr);
-      setAutoRedirectCancelled(false);
+      setAutoRedirectCancelled(isDirectUpiActivated);
       setRedirectAttempted(false);
 
       const willLaunchApp =
         result.qr.mode === 'REDIRECT_URL' ||
         result.qr.mode === 'WHATSAPP' ||
-        (result.qr.mode === 'UPI_PAYMENT' && isMobileDevice);
+        (result.qr.mode === 'UPI_PAYMENT' && !isDirectUpiActivated && isMobileDevice);
 
       if (result.alreadyClaimed) {
         setJustActivatedNotice(
@@ -786,9 +827,11 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
         );
       } else {
         setJustActivatedNotice(
-          willLaunchApp
-            ? 'QR activated and locked! Opening your live destination now...'
-            : 'QR activated and locked! Your live TAPZO card is now active below.'
+          isDirectUpiActivated
+            ? 'Direct UPI QR activated and locked! Your regenerated upi://pay QR code is ready below.'
+            : willLaunchApp
+              ? 'QR activated and locked! Opening your live destination now...'
+              : 'QR activated and locked! Your live TAPZO card is now active below.'
         );
         onScanRecorded();
       }
@@ -925,44 +968,78 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
 
     setRenewalError(null);
     setRenewalUpiError(null);
-    const cleanUtr = utrNumber.trim();
-    const cleanClient = renewalClientInput.trim();
-    const cleanUpi = renewalClientUpi.trim();
-    if (cleanUpi !== renewalClientUpi) {
-      setRenewalClientUpi(cleanUpi);
-    }
+    setRenewalFieldErrors({});
 
-    if (!cleanUtr) {
-      setRenewalError('Please enter your UTR Number.');
-      return;
-    }
-    if (!isValidUtrNumber(cleanUtr)) {
-      setRenewalError('Enter a valid UTR Number from your payment receipt (at least 6 characters).');
-      return;
-    }
-    if (!cleanClient) {
-      setRenewalError('Please enter your Client Name or Email.');
-      return;
-    }
-    if (!cleanUpi) {
-      const msg = 'Please enter your UPI ID used for payment.';
-      setRenewalUpiError(msg);
-      setRenewalError(msg);
-      return;
-    }
-    if (!isValidUpiId(cleanUpi)) {
-      const msg = 'Enter a valid UPI ID (e.g., yourname@okaxis).';
-      setRenewalUpiError(msg);
-      setRenewalError(msg);
-      return;
-    }
-
-    const normalizedUtr = normalizeUtrNumber(cleanUtr);
-    const alreadySubmittedUtr = (qr.renewalRequests || []).some(
-      (req) => normalizeUtrNumber(req.utrNumber || '') === normalizedUtr
+    const intlGatewayInfo = classifyInternationalPaymentGateway(
+      renewalSettings.internationalPaymentGateway
     );
-    if (alreadySubmittedUtr) {
-      setRenewalError('This UTR number has already been submitted for this card.');
+    if (renewalPaymentMethod === 'international' && !intlGatewayInfo.configured) {
+      setRenewalError(
+        'International payment gateway is not configured yet. Please use National Payment (UPI) or contact Admin.'
+      );
+      return;
+    }
+
+    const nextErrors: Record<string, string> = {};
+
+    const nameCheck = validateRenewalClientName(renewalClientName);
+    if (!nameCheck.valid) {
+      nextErrors.clientName = nameCheck.error || 'Please enter your full name.';
+    } else if (nameCheck.normalized !== renewalClientName) {
+      setRenewalClientName(nameCheck.normalized);
+    }
+
+    const emailCheck = validateRenewalClientEmail(renewalClientEmail);
+    if (!emailCheck.valid) {
+      nextErrors.clientEmail = emailCheck.error || 'Enter a valid email address.';
+    } else if (emailCheck.normalized !== renewalClientEmail.trim().toLowerCase()) {
+      setRenewalClientEmail(emailCheck.normalized);
+    }
+
+    let cleanUpi = '';
+    if (renewalPaymentMethod === 'national_upi') {
+      cleanUpi = renewalClientUpi.trim();
+      if (cleanUpi !== renewalClientUpi) {
+        setRenewalClientUpi(cleanUpi);
+      }
+      if (!cleanUpi) {
+        const msg = 'Please enter your UPI ID used for payment.';
+        nextErrors.clientUpiId = msg;
+        setRenewalUpiError(msg);
+      } else if (!isValidRenewalClientUpiId(cleanUpi)) {
+        const msg = 'Enter a valid UPI ID (e.g., yourname@okaxis).';
+        nextErrors.clientUpiId = msg;
+        setRenewalUpiError(msg);
+      }
+    }
+
+    const refCheck = validateRenewalTransactionRef(utrNumber, renewalPaymentMethod);
+    if (!refCheck.valid) {
+      nextErrors.utrNumber =
+        refCheck.error || 'Enter a valid Transaction Reference ID (at least 6 characters).';
+    } else if (refCheck.normalized !== utrNumber) {
+      setUtrNumber(refCheck.normalized);
+    }
+
+    if (Object.keys(nextErrors).length > 0) {
+      setRenewalFieldErrors(nextErrors);
+      const firstError =
+        nextErrors.clientName ||
+        nextErrors.clientEmail ||
+        nextErrors.clientUpiId ||
+        nextErrors.utrNumber;
+      setRenewalError(firstError);
+      return;
+    }
+
+    const normalizedRef = normalizeUtrNumber(refCheck.normalized);
+    const alreadySubmittedRef = (qr.renewalRequests || []).some(
+      (req) => normalizeUtrNumber(req.utrNumber || '') === normalizedRef
+    );
+    if (alreadySubmittedRef) {
+      const dupMsg = 'This transaction reference has already been submitted';
+      setRenewalFieldErrors({ utrNumber: dupMsg });
+      setRenewalError(dupMsg);
       return;
     }
 
@@ -970,24 +1047,31 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
     setIsSubmittingRenewal(true);
     try {
       const res = await qrService.submitRenewalNotification(slug, {
+        paymentMethod: renewalPaymentMethod,
         planKey: selectedPlanKey,
-        utrNumber: cleanUtr,
-        clientNameOrEmail: cleanClient,
+        utrNumber: refCheck.normalized,
+        clientName: nameCheck.normalized,
+        clientEmail: emailCheck.normalized,
         clientUpiId: cleanUpi,
       });
       setQr(res.qr);
       setSubmittedRenewal(res.notification);
       setUtrNumber('');
-      setRenewalClientInput('');
+      setRenewalClientName('');
+      setRenewalClientEmail('');
       setRenewalClientUpi('');
       setRenewalUpiError(null);
+      setRenewalFieldErrors({});
       onScanRecorded();
     } catch (err) {
-      setRenewalError(
+      const message =
         err instanceof Error
           ? err.message
-          : 'Unable to submit payment confirmation. Please try again.'
-      );
+          : 'Unable to submit payment confirmation. Please try again.';
+      if (/transaction reference has already been submitted/i.test(message)) {
+        setRenewalFieldErrors({ utrNumber: message });
+      }
+      setRenewalError(message);
     } finally {
       renewalSubmitLockRef.current = false;
       setIsSubmittingRenewal(false);
@@ -1138,6 +1222,11 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
                   `TAPZO Renewal ${qr.slug}`
                 )
               : '';
+            const intlGatewayInfo = classifyInternationalPaymentGateway(
+              renewalSettings.internationalPaymentGateway
+            );
+            const isInternational = renewalPaymentMethod === 'international';
+            const internationalBlocked = isInternational && !intlGatewayInfo.configured;
 
             return (
               <div className="min-h-full bg-[#060911] flex items-center justify-center p-4 sm:p-6">
@@ -1164,8 +1253,8 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
                       Renew Your TAPZO Smart Card
                     </h1>
                     <p className="text-xs text-blue-100/80 mt-1.5 leading-relaxed">
-                      Complete a quick renewal transfer below and submit your UTR number to restore
-                      live card scans.
+                      Choose National (UPI) or International payment below and submit your transaction
+                      reference to restore live card scans.
                     </p>
                   </div>
 
@@ -1179,16 +1268,38 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
                           Renewal Payment Submitted
                         </h2>
                         <p className="text-xs text-slate-300 mt-1.5 leading-relaxed">
-                          Payment details submitted. Your card will be activated shortly after admin
-                          verification.
+                          Payment details submitted as <span className="text-amber-300 font-semibold">Pending Verification</span>.
+                          Your card will be activated shortly after admin approval.
                         </p>
                       </div>
 
                       <div className="rounded-xl bg-[#060911] border border-slate-800 p-4 text-left text-xs space-y-2">
                         <div className="flex justify-between gap-2">
+                          <span className="text-slate-500">Payment Mode</span>
+                          <span className="text-white font-semibold">
+                            {submittedRenewal.paymentMethod === 'international'
+                              ? 'International Payment'
+                              : 'National Payment (UPI)'}
+                          </span>
+                        </div>
+                        <div className="flex justify-between gap-2">
                           <span className="text-slate-500">Card Name</span>
                           <span className="text-white font-semibold">{submittedRenewal.cardName}</span>
                         </div>
+                        <div className="flex justify-between gap-2">
+                          <span className="text-slate-500">Client Name</span>
+                          <span className="text-white font-semibold">
+                            {submittedRenewal.clientName || submittedRenewal.clientNameOrEmail}
+                          </span>
+                        </div>
+                        {submittedRenewal.clientEmail && (
+                          <div className="flex justify-between gap-2">
+                            <span className="text-slate-500">Email</span>
+                            <span className="text-slate-200 font-mono">
+                              {submittedRenewal.clientEmail}
+                            </span>
+                          </div>
+                        )}
                         <div className="flex justify-between gap-2">
                           <span className="text-slate-500">Plan</span>
                           <span className="text-white font-semibold tabular-nums">
@@ -1196,7 +1307,7 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
                           </span>
                         </div>
                         <div className="flex justify-between gap-2">
-                          <span className="text-slate-500">UTR Number</span>
+                          <span className="text-slate-500">Transaction Reference</span>
                           <span className="font-mono text-[#60A5FA] font-semibold">
                             {submittedRenewal.utrNumber}
                           </span>
@@ -1250,69 +1361,29 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
                           </div>
                         )}
 
-                        <div className="pt-2.5 border-t border-slate-800 space-y-2.5">
-                          {renewalSettings.adminWhatsapp && (
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <div>
-                                <div className="text-[11px] text-slate-400">
-                                  Admin WhatsApp Number
-                                </div>
-                                <div className="font-mono text-white font-semibold">
-                                  {renewalSettings.adminWhatsapp}
-                                </div>
+                        {renewalSettings.adminWhatsapp && (
+                          <div className="pt-2.5 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <div className="text-[11px] text-slate-400">
+                                Admin WhatsApp Number
                               </div>
-                              {adminWaHref && (
-                                <a
-                                  href={adminWaHref}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold"
-                                >
-                                  <MessageCircle className="w-3.5 h-3.5" />
-                                  WhatsApp Admin
-                                </a>
-                              )}
-                            </div>
-                          )}
-
-                          {renewalSettings.adminUpiId && (
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <div>
-                                <div className="text-[11px] text-slate-400">Admin UPI ID</div>
-                                <div className="font-mono text-[#60A5FA] font-semibold">
-                                  {renewalSettings.adminUpiId}
-                                </div>
-                              </div>
-                              <div className="flex items-center gap-2">
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    navigator.clipboard?.writeText(renewalSettings.adminUpiId);
-                                    setCopiedAdminUpi(true);
-                                    window.setTimeout(() => setCopiedAdminUpi(false), 1800);
-                                  }}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-700 hover:border-blue-500/50 text-slate-200 text-[11px] font-medium cursor-pointer"
-                                >
-                                  {copiedAdminUpi ? (
-                                    <Check className="w-3 h-3 text-emerald-400" />
-                                  ) : (
-                                    <Copy className="w-3 h-3" />
-                                  )}
-                                  {copiedAdminUpi ? 'Copied' : 'Copy UPI'}
-                                </button>
-                                {adminUpiHref && (
-                                  <a
-                                    href={adminUpiHref}
-                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-[11px] font-semibold"
-                                  >
-                                    <Wallet className="w-3 h-3" />
-                                    Pay via UPI
-                                  </a>
-                                )}
+                              <div className="font-mono text-white font-semibold">
+                                {renewalSettings.adminWhatsapp}
                               </div>
                             </div>
-                          )}
-                        </div>
+                            {adminWaHref && (
+                              <a
+                                href={adminWaHref}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold"
+                              >
+                                <MessageCircle className="w-3.5 h-3.5" />
+                                WhatsApp Admin
+                              </a>
+                            )}
+                          </div>
+                        )}
                       </div>
 
                       {/* Validity Plan Selector */}
@@ -1350,107 +1421,379 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
                         </div>
                       </div>
 
-                      {/* UTR Instruction & Confirmation Inputs */}
-                      <div className="space-y-3.5 pt-2 border-t border-slate-800">
-                        <p className="text-xs text-blue-100/90 bg-blue-500/10 border border-blue-500/30 rounded-xl p-3 leading-relaxed">
-                          {UTR_PAYMENT_INSTRUCTION}
-                        </p>
-
-                        <div>
-                          <label
-                            htmlFor="ren-utr"
-                            className="flex items-center gap-1.5 text-xs font-medium text-slate-200 mb-1.5"
-                          >
-                            <CreditCard className="w-3.5 h-3.5 text-[#60A5FA]" />
-                            UTR Number *
-                          </label>
-                          <input
-                            id="ren-utr"
-                            type="text"
-                            value={utrNumber}
-                            disabled={isSubmittingRenewal}
-                            onChange={(e) => {
-                              setUtrNumber(e.target.value);
-                              if (renewalError) setRenewalError(null);
-                            }}
-                            placeholder="e.g., 419283746512"
-                            maxLength={40}
-                            required
-                            className={inputClass(undefined, 'font-mono disabled:opacity-60')}
-                          />
+                      {/* Payment Mode Switcher: National (UPI) vs International */}
+                      <div className="space-y-3 pt-2 border-t border-slate-800">
+                        <div className="text-xs font-semibold text-slate-200">
+                          Choose Payment Method
                         </div>
-
-                        <div>
-                          <label
-                            htmlFor="ren-client"
-                            className="flex items-center gap-1.5 text-xs font-medium text-slate-200 mb-1.5"
-                          >
-                            <User className="w-3.5 h-3.5 text-[#60A5FA]" />
-                            Client Name or Email *
-                          </label>
-                          <input
-                            id="ren-client"
-                            type="text"
-                            value={renewalClientInput}
-                            disabled={isSubmittingRenewal}
-                            onChange={(e) => {
-                              setRenewalClientInput(e.target.value);
-                              if (renewalError) setRenewalError(null);
+                        <div
+                          className="grid grid-cols-2 gap-2"
+                          role="group"
+                          aria-label="Renewal payment mode"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRenewalPaymentMethod('national_upi');
+                              setRenewalError(null);
+                              setRenewalFieldErrors({});
+                              setRenewalUpiError(null);
                             }}
-                            placeholder="Your name or email address"
-                            maxLength={160}
-                            required
-                            className={inputClass(undefined, 'disabled:opacity-60')}
-                          />
-                        </div>
-
-                        <div>
-                          <label
-                            htmlFor="ren-upi"
-                            className="flex items-center gap-1.5 text-xs font-medium text-slate-200 mb-1.5"
-                          >
-                            <Wallet className="w-3.5 h-3.5 text-[#60A5FA]" />
-                            Client UPI ID *
-                          </label>
-                          <input
-                            id="ren-upi"
-                            type="text"
-                            value={renewalClientUpi}
-                            disabled={isSubmittingRenewal}
-                            onChange={(e) => {
-                              setRenewalClientUpi(e.target.value);
-                              if (renewalUpiError) setRenewalUpiError(null);
-                              if (renewalError) setRenewalError(null);
-                            }}
-                            onBlur={() => {
-                              const trimmed = renewalClientUpi.trim();
-                              if (trimmed !== renewalClientUpi) {
-                                setRenewalClientUpi(trimmed);
-                              }
-                              if (trimmed && !isValidUpiId(trimmed)) {
-                                setRenewalUpiError(
-                                  'Enter a valid UPI ID (e.g., yourname@okaxis).'
-                                );
-                              }
-                            }}
-                            placeholder="yourname@okaxis"
-                            maxLength={120}
-                            required
-                            className={`w-full px-3.5 py-2.5 text-sm bg-[#060911] border rounded-xl text-white placeholder:text-slate-500 focus:outline-none font-mono disabled:opacity-60 ${
-                              renewalUpiError
-                                ? 'border-rose-500/80 focus:border-rose-400'
-                                : 'border-slate-800 focus:border-[#3B82F6]'
+                            className={`p-3 rounded-xl border text-left transition-colors cursor-pointer ${
+                              !isInternational
+                                ? 'bg-[#2563EB]/20 border-[#3B82F6] text-white'
+                                : 'bg-[#060911] border-slate-800 text-slate-300 hover:border-slate-700'
                             }`}
-                          />
-                          {renewalUpiError ? (
-                            <p className="mt-1 text-xs text-rose-400">{renewalUpiError}</p>
-                          ) : (
-                            <p className="mt-1 text-[11px] text-slate-500">
-                              Required for payment matching (e.g., yourname@okaxis).
-                            </p>
-                          )}
+                          >
+                            <div className="flex items-center gap-1.5 text-xs font-semibold">
+                              <Wallet className="w-3.5 h-3.5 text-[#60A5FA] shrink-0" />
+                              National Payment
+                            </div>
+                            <div className="text-[11px] text-slate-400 mt-0.5">
+                              India · Google Pay / UPI
+                            </div>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRenewalPaymentMethod('international');
+                              setRenewalError(null);
+                              setRenewalFieldErrors({});
+                              setRenewalUpiError(null);
+                            }}
+                            className={`p-3 rounded-xl border text-left transition-colors cursor-pointer ${
+                              isInternational
+                                ? 'bg-[#2563EB]/20 border-[#3B82F6] text-white'
+                                : 'bg-[#060911] border-slate-800 text-slate-300 hover:border-slate-700'
+                            }`}
+                          >
+                            <div className="flex items-center gap-1.5 text-xs font-semibold">
+                              <Globe className="w-3.5 h-3.5 text-[#60A5FA] shrink-0" />
+                              International Payment
+                            </div>
+                            <div className="text-[11px] text-slate-400 mt-0.5">
+                              Global · Payment Link / ID
+                            </div>
+                          </button>
                         </div>
+
+                        {!isInternational ? (
+                          <div className="space-y-3">
+                            {renewalSettings.adminUpiId && (
+                              <div className="rounded-xl bg-[#060911] border border-slate-800 p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                                <div>
+                                  <div className="text-[11px] text-slate-400">Admin UPI ID</div>
+                                  <div className="font-mono text-[#60A5FA] font-semibold">
+                                    {renewalSettings.adminUpiId}
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      void copyTextToClipboard(renewalSettings.adminUpiId);
+                                      setCopiedAdminUpi(true);
+                                      window.setTimeout(() => setCopiedAdminUpi(false), 1800);
+                                    }}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-700 hover:border-blue-500/50 text-slate-200 text-[11px] font-medium cursor-pointer"
+                                  >
+                                    {copiedAdminUpi ? (
+                                      <Check className="w-3 h-3 text-emerald-400" />
+                                    ) : (
+                                      <Copy className="w-3 h-3" />
+                                    )}
+                                    {copiedAdminUpi ? 'Copied' : 'Copy UPI'}
+                                  </button>
+                                  {adminUpiHref && (
+                                    <a
+                                      href={adminUpiHref}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-[11px] font-semibold"
+                                    >
+                                      <Wallet className="w-3 h-3" />
+                                      Pay via UPI
+                                    </a>
+                                  )}
+                                </div>
+                              </div>
+                            )}
+
+                            <p className="text-xs text-blue-100/90 bg-blue-500/10 border border-blue-500/30 rounded-xl p-3 leading-relaxed">
+                              {UTR_PAYMENT_INSTRUCTION}
+                            </p>
+                          </div>
+                        ) : intlGatewayInfo.configured ? (
+                          <div className="space-y-3">
+                            <div className="rounded-xl bg-[#060911] border border-slate-800 p-3.5 space-y-2.5 text-xs">
+                              <div className="text-[11px] text-slate-400">
+                                {intlGatewayInfo.isUrl
+                                  ? 'International Payment Gateway Link'
+                                  : 'International Payment Gateway ID / Details'}
+                              </div>
+                              <div className="font-mono text-[#60A5FA] font-semibold break-all">
+                                {intlGatewayInfo.isUrl ? intlGatewayInfo.safeUrl : intlGatewayInfo.value}
+                              </div>
+                              <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                                {intlGatewayInfo.isUrl && intlGatewayInfo.safeUrl && (
+                                  <a
+                                    href={intlGatewayInfo.safeUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-[11px] font-semibold"
+                                  >
+                                    <ExternalLink className="w-3.5 h-3.5" />
+                                    Open Payment Link
+                                  </a>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    void copyTextToClipboard(
+                                      intlGatewayInfo.isUrl
+                                        ? intlGatewayInfo.safeUrl
+                                        : intlGatewayInfo.value
+                                    );
+                                    setCopiedIntlGateway(true);
+                                    window.setTimeout(() => setCopiedIntlGateway(false), 1800);
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-700 hover:border-blue-500/50 text-slate-200 text-[11px] font-medium cursor-pointer"
+                                >
+                                  {copiedIntlGateway ? (
+                                    <Check className="w-3 h-3 text-emerald-400" />
+                                  ) : (
+                                    <Copy className="w-3 h-3" />
+                                  )}
+                                  {copiedIntlGateway
+                                    ? 'Copied'
+                                    : intlGatewayInfo.isUrl
+                                      ? 'Copy Link'
+                                      : 'Copy Gateway ID'}
+                                </button>
+                              </div>
+                            </div>
+
+                            <p className="text-xs text-blue-100/90 bg-blue-500/10 border border-blue-500/30 rounded-xl p-3 leading-relaxed">
+                              {INTERNATIONAL_PAYMENT_INSTRUCTION}
+                            </p>
+                          </div>
+                        ) : (
+                          <div className="rounded-xl bg-amber-500/10 border border-amber-500/35 p-3.5 space-y-2.5 text-xs text-amber-100">
+                            <div className="flex items-start gap-2">
+                              <AlertCircle className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+                              <div>
+                                <div className="font-semibold text-amber-200">
+                                  International Payment Gateway Not Configured
+                                </div>
+                                <p className="text-amber-100/80 mt-0.5 leading-relaxed">
+                                  The card administrator has not added an international payment link
+                                  or gateway ID yet. You can pay via National Payment (UPI) or reach
+                                  out on WhatsApp.
+                                </p>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRenewalPaymentMethod('national_upi');
+                                setRenewalError(null);
+                              }}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-[11px] font-semibold cursor-pointer"
+                            >
+                              <Wallet className="w-3 h-3" />
+                              Switch to National Payment (UPI)
+                            </button>
+                          </div>
+                        )}
                       </div>
+
+                      {/* Payment Confirmation Inputs */}
+                      {!internationalBlocked && (
+                        <div className="space-y-3.5 pt-2 border-t border-slate-800">
+                          <div>
+                            <label
+                              htmlFor="ren-client-name"
+                              className="flex items-center gap-1.5 text-xs font-medium text-slate-200 mb-1.5"
+                            >
+                              <User className="w-3.5 h-3.5 text-[#60A5FA]" />
+                              Client Name *
+                            </label>
+                            <input
+                              id="ren-client-name"
+                              type="text"
+                              value={renewalClientName}
+                              disabled={isSubmittingRenewal}
+                              onChange={(e) => {
+                                setRenewalClientName(e.target.value);
+                                if (renewalFieldErrors.clientName) {
+                                  setRenewalFieldErrors((prev) => {
+                                    const copy = { ...prev };
+                                    delete copy.clientName;
+                                    return copy;
+                                  });
+                                }
+                                if (renewalError) setRenewalError(null);
+                              }}
+                              placeholder="Enter your full name"
+                              maxLength={80}
+                              required
+                              className={`w-full px-3.5 py-2.5 text-sm bg-[#060911] border rounded-xl text-white placeholder:text-slate-500 focus:outline-none disabled:opacity-60 ${
+                                renewalFieldErrors.clientName
+                                  ? 'border-rose-500/80 focus:border-rose-400'
+                                  : 'border-slate-800 focus:border-[#3B82F6]'
+                              }`}
+                            />
+                            {renewalFieldErrors.clientName && (
+                              <p className="mt-1 text-xs text-rose-400">
+                                {renewalFieldErrors.clientName}
+                              </p>
+                            )}
+                          </div>
+
+                          <div>
+                            <label
+                              htmlFor="ren-client-email"
+                              className="flex items-center gap-1.5 text-xs font-medium text-slate-200 mb-1.5"
+                            >
+                              <Mail className="w-3.5 h-3.5 text-[#60A5FA]" />
+                              Email{' '}
+                              <span className="text-slate-500 font-normal">(Optional)</span>
+                            </label>
+                            <input
+                              id="ren-client-email"
+                              type="email"
+                              value={renewalClientEmail}
+                              disabled={isSubmittingRenewal}
+                              onChange={(e) => {
+                                setRenewalClientEmail(e.target.value);
+                                if (renewalFieldErrors.clientEmail) {
+                                  setRenewalFieldErrors((prev) => {
+                                    const copy = { ...prev };
+                                    delete copy.clientEmail;
+                                    return copy;
+                                  });
+                                }
+                                if (renewalError) setRenewalError(null);
+                              }}
+                              placeholder="you@domain.com"
+                              maxLength={160}
+                              className={`w-full px-3.5 py-2.5 text-sm bg-[#060911] border rounded-xl text-white placeholder:text-slate-500 focus:outline-none disabled:opacity-60 ${
+                                renewalFieldErrors.clientEmail
+                                  ? 'border-rose-500/80 focus:border-rose-400'
+                                  : 'border-slate-800 focus:border-[#3B82F6]'
+                              }`}
+                            />
+                            {renewalFieldErrors.clientEmail && (
+                              <p className="mt-1 text-xs text-rose-400">
+                                {renewalFieldErrors.clientEmail}
+                              </p>
+                            )}
+                          </div>
+
+                          {!isInternational && (
+                            <div>
+                              <label
+                                htmlFor="ren-upi"
+                                className="flex items-center gap-1.5 text-xs font-medium text-slate-200 mb-1.5"
+                              >
+                                <Wallet className="w-3.5 h-3.5 text-[#60A5FA]" />
+                                Client UPI ID *
+                              </label>
+                              <input
+                                id="ren-upi"
+                                type="text"
+                                value={renewalClientUpi}
+                                disabled={isSubmittingRenewal}
+                                onChange={(e) => {
+                                  setRenewalClientUpi(e.target.value);
+                                  if (renewalUpiError) setRenewalUpiError(null);
+                                  if (renewalFieldErrors.clientUpiId) {
+                                    setRenewalFieldErrors((prev) => {
+                                      const copy = { ...prev };
+                                      delete copy.clientUpiId;
+                                      return copy;
+                                    });
+                                  }
+                                  if (renewalError) setRenewalError(null);
+                                }}
+                                onBlur={() => {
+                                  const trimmed = renewalClientUpi.trim();
+                                  if (trimmed !== renewalClientUpi) {
+                                    setRenewalClientUpi(trimmed);
+                                  }
+                                  if (trimmed && !isValidRenewalClientUpiId(trimmed)) {
+                                    setRenewalUpiError(
+                                      'Enter a valid UPI ID (e.g., yourname@okaxis).'
+                                    );
+                                  }
+                                }}
+                                placeholder="yourname@okaxis"
+                                maxLength={120}
+                                required
+                                className={`w-full px-3.5 py-2.5 text-sm bg-[#060911] border rounded-xl text-white placeholder:text-slate-500 focus:outline-none font-mono disabled:opacity-60 ${
+                                  renewalUpiError || renewalFieldErrors.clientUpiId
+                                    ? 'border-rose-500/80 focus:border-rose-400'
+                                    : 'border-slate-800 focus:border-[#3B82F6]'
+                                }`}
+                              />
+                              {renewalUpiError || renewalFieldErrors.clientUpiId ? (
+                                <p className="mt-1 text-xs text-rose-400">
+                                  {renewalUpiError || renewalFieldErrors.clientUpiId}
+                                </p>
+                              ) : (
+                                <p className="mt-1 text-[11px] text-slate-500">
+                                  Required for UPI payment matching (e.g., yourname@okaxis).
+                                </p>
+                              )}
+                            </div>
+                          )}
+
+                          <div>
+                            <label
+                              htmlFor="ren-utr"
+                              className="flex items-center gap-1.5 text-xs font-medium text-slate-200 mb-1.5"
+                            >
+                              <CreditCard className="w-3.5 h-3.5 text-[#60A5FA]" />
+                              {isInternational
+                                ? 'Transaction Reference ID *'
+                                : 'UTR / Transaction Reference ID *'}
+                            </label>
+                            <input
+                              id="ren-utr"
+                              type="text"
+                              value={utrNumber}
+                              disabled={isSubmittingRenewal}
+                              onChange={(e) => {
+                                setUtrNumber(e.target.value);
+                                if (renewalFieldErrors.utrNumber) {
+                                  setRenewalFieldErrors((prev) => {
+                                    const copy = { ...prev };
+                                    delete copy.utrNumber;
+                                    return copy;
+                                  });
+                                }
+                                if (renewalError) setRenewalError(null);
+                              }}
+                              placeholder={
+                                isInternational
+                                  ? 'e.g., pi_3Q9x2L or PAY-8492017'
+                                  : 'e.g., 419283746512'
+                              }
+                              maxLength={48}
+                              required
+                              className={`w-full px-3.5 py-2.5 text-sm bg-[#060911] border rounded-xl text-white placeholder:text-slate-500 focus:outline-none font-mono disabled:opacity-60 ${
+                                renewalFieldErrors.utrNumber
+                                  ? 'border-rose-500/80 focus:border-rose-400'
+                                  : 'border-slate-800 focus:border-[#3B82F6]'
+                              }`}
+                            />
+                            {renewalFieldErrors.utrNumber && (
+                              <p className="mt-1 text-xs text-rose-400">
+                                {renewalFieldErrors.utrNumber}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                      )}
 
                       {renewalError && (
                         <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/35 text-rose-300 text-xs flex items-start gap-2">
@@ -1461,9 +1804,9 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
 
                       <button
                         type="submit"
-                        disabled={isSubmittingRenewal}
-                        aria-disabled={isSubmittingRenewal}
-                        className="w-full inline-flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-semibold shadow-lg shadow-blue-600/25 transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+                        disabled={isSubmittingRenewal || internationalBlocked}
+                        aria-disabled={isSubmittingRenewal || internationalBlocked}
+                        className="w-full inline-flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-semibold shadow-lg shadow-blue-600/25 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                       >
                         {isSubmittingRenewal ? (
                           <>
@@ -2436,16 +2779,103 @@ export const PublicScanView: React.FC<PublicScanViewProps> = ({
                       </div>
                     </div>
 
-                    <div className="p-3 rounded-xl bg-[#060911] border border-slate-800 text-xs space-y-1">
-                      <div className="text-slate-400">
-                        {upiMode === 'direct_upi'
-                          ? 'Direct UPI URI'
-                          : 'Generated UPI Redirect Link'}
+                    <div className="p-3.5 rounded-xl bg-[#060911] border border-slate-800 text-xs space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-slate-300 font-medium">
+                          {upiMode === 'direct_upi'
+                            ? 'Live Direct UPI QR (upi://pay — no /q/:slug fallback)'
+                            : `Live TAPZO Page QR (/q/${qr.slug})`}
+                        </span>
+                        {liveActivationQrPayload && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void copyTextToClipboard(liveActivationQrPayload);
+                              setCopiedActivationPayload(true);
+                              setTimeout(() => setCopiedActivationPayload(false), 1800);
+                            }}
+                            className="inline-flex items-center gap-1 text-[#60A5FA] hover:text-blue-300 cursor-pointer"
+                          >
+                            {copiedActivationPayload ? (
+                              <Check className="w-3 h-3" />
+                            ) : (
+                              <Copy className="w-3 h-3" />
+                            )}
+                            {copiedActivationPayload ? 'Copied' : 'Copy Payload'}
+                          </button>
+                        )}
                       </div>
-                      <div className="font-mono text-slate-200 break-all">
-                        {buildUpiUrl(upiIdInput, upiName, upiAmount, upiNote) ||
-                          'Enter UPI ID to preview upi://pay link'}
-                      </div>
+
+                      {liveActivationQrPayload ? (
+                        <div className="flex flex-col sm:flex-row items-center gap-3">
+                          <div className="p-2 rounded-xl bg-white border border-slate-700 shrink-0">
+                            <QRCodeGraphic
+                              key={liveActivationQrPayload}
+                              value={liveActivationQrPayload}
+                              customization={qr.customization}
+                              qrStyleJson={qr.qr_style_json}
+                              size={120}
+                              slug={qr.slug}
+                              includeSlug={qr.customization.includePermanentSlug}
+                            />
+                          </div>
+                          <div className="flex-1 min-w-0 space-y-2 w-full">
+                            <div className="font-mono text-[11px] text-slate-200 break-all bg-[#0B0F19] border border-slate-800 rounded-lg p-2.5">
+                              {liveActivationQrPayload}
+                            </div>
+                            {upiMode === 'tapzo_page_redirect' && liveActivationDirectUpiUri && (
+                              <div className="text-[11px] text-slate-400 break-all">
+                                Auto-redirects to:{' '}
+                                <span className="font-mono text-slate-300">
+                                  {liveActivationDirectUpiUri}
+                                </span>
+                              </div>
+                            )}
+                            <div className="flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  downloadQRSvg(
+                                    liveActivationQrPayload,
+                                    qr.customization,
+                                    qr.slug,
+                                    upiName.trim() || qr.title,
+                                    qr.qr_style_json,
+                                    { includeSlug: qr.customization.includePermanentSlug !== false }
+                                  )
+                                }
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-700 bg-[#0B0F19] hover:border-blue-500/50 text-[11px] font-semibold text-slate-200 cursor-pointer"
+                              >
+                                <Download className="w-3 h-3 text-[#60A5FA]" />
+                                Download SVG
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  downloadQRPng(
+                                    liveActivationQrPayload,
+                                    qr.customization,
+                                    qr.slug,
+                                    1200,
+                                    upiName.trim() || qr.title,
+                                    qr.qr_style_json,
+                                    { includeSlug: qr.customization.includePermanentSlug !== false }
+                                  )
+                                }
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-[11px] font-semibold text-white cursor-pointer"
+                              >
+                                <Download className="w-3 h-3" />
+                                Download PNG
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-200 text-[11px]">
+                          Enter a valid UPI ID (e.g., business@icici) to preview your Direct UPI (
+                          <span className="font-mono">upi://pay</span>) QR code.
+                        </div>
+                      )}
                     </div>
                   </div>
                 )}

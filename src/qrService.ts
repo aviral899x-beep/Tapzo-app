@@ -18,6 +18,7 @@ import {
   QRTier,
   RedirectData,
   RenewalNotification,
+  RenewalPaymentMethod,
   RenewalPlanKey,
   RenewalPricing,
   SavedClientRecord,
@@ -30,19 +31,19 @@ import {
   UpiQrMode,
   WhatsAppApiSettings,
   WhatsAppData,
-} from './types/qr';
+} from '../types/qr';
 import {
   normalizeCardTheme,
   sanitizeNicheHighlights,
   sanitizeSmartProfileThemeConfig,
-} from './smartProfileThemes';
-import { dispatchBrowserPushNotification, getTierLabel } from './notifications';
+} from '../utils/smartProfileThemes';
+import { dispatchBrowserPushNotification, getTierLabel } from '../utils/notifications';
 import {
   generatePinSalt,
   hashFourDigitPin,
   isValidFourDigitPin,
   verifyFourDigitPin,
-} from './pinAuth';
+} from '../utils/pinAuth';
 import {
   addDaysIso,
   addMonthsIso,
@@ -55,25 +56,29 @@ import {
   getSubscriptionDisplayStatus,
   isSubscriptionExpired,
   isSubscriptionExpiringSoon,
-  isValidUtrNumber,
   normalizeRenewalPricing,
   normalizeUtrNumber,
   renderExpiryAlertMessage,
-} from './subscription';
+} from '../utils/subscription';
 import {
   buildUpiUrl,
   buildWhatsAppUrl,
+  computeQrScanPayload,
   getUpiPayeeFallback,
   isSafeImageSrc,
   isValidEmail,
   isValidPhone,
+  isValidRenewalClientUpiId,
   isValidUpiId,
   normalizePhoneNumber,
   sanitizePhoneDigits,
   validateAnySafeProtocolUrl,
   validateCustomBaseDomain,
+  validateRenewalClientEmail,
+  validateRenewalClientName,
+  validateRenewalTransactionRef,
   validateUrl,
-} from './validation';
+} from '../utils/validation';
 import { supabase } from './supabaseClient';
 
 const LOCAL_PREF_KEYS = {
@@ -196,6 +201,7 @@ export const DEFAULT_PAYMENT_GATEWAY: PaymentGatewaySettings = {
   autoRenewVerificationEnabled: false,
   webhookUrl: '',
   secretKey: '',
+  internationalPaymentGateway: '',
 };
 
 export function normalizeNotificationSettings(
@@ -246,6 +252,7 @@ export function normalizePaymentGatewaySettings(
 ): PaymentGatewaySettings {
   const webhookRaw = (raw?.webhookUrl || '').trim();
   const webhookCheck = webhookRaw ? validateUrl(webhookRaw, ['https:', 'http:'], false) : null;
+  const intlRaw = (raw?.internationalPaymentGateway || '').trim().slice(0, 500);
   return {
     autoRenewVerificationEnabled: Boolean(raw?.autoRenewVerificationEnabled),
     webhookUrl: webhookCheck?.valid ? webhookCheck.normalized : webhookRaw,
@@ -253,6 +260,7 @@ export function normalizePaymentGatewaySettings(
       typeof raw?.secretKey === 'string' && raw.secretKey.trim()
         ? raw.secretKey.trim()
         : fallbackKey,
+    internationalPaymentGateway: intlRaw,
   };
 }
 
@@ -608,6 +616,7 @@ function buildDbStylePayload(
   const normalized = normalizeCustomization(customization);
   return {
     ...normalized,
+    ...(meta.upi?.upiMode ? { upi_mode: normalizeUpiQrMode(meta.upi.upiMode) } : {}),
     _tapzo: meta,
   };
 }
@@ -787,16 +796,26 @@ function hydrateQrRow(
     (parsedFallback.whatsapp.phone
       ? parsedFallback.whatsapp
       : { phone: profile.whatsapp || profile.phone || '', message: '' });
+  const persistedUpiMode =
+    meta?.upi?.upiMode ??
+    (styleObj?.upi_mode !== undefined ? normalizeUpiQrMode(styleObj.upi_mode) : undefined);
+
   const upi: UpiData = meta?.upi
-    ? sanitizeUpiData(meta.upi)
+    ? sanitizeUpiData({
+        ...meta.upi,
+        upiMode: persistedUpiMode ?? meta.upi.upiMode,
+      })
     : parsedFallback.upi.upiId
-      ? sanitizeUpiData(parsedFallback.upi)
+      ? sanitizeUpiData({
+          ...parsedFallback.upi,
+          upiMode: persistedUpiMode ?? parsedFallback.upi.upiMode,
+        })
       : sanitizeUpiData({
           upiId: profile.upiId || '',
           payeeName: profile.fullName || '',
           amount: '',
           note: '',
-          upiMode: 'tapzo_page_redirect',
+          upiMode: persistedUpiMode ?? 'tapzo_page_redirect',
         });
 
   const hasAnyDestination = (() => {
@@ -1113,6 +1132,9 @@ function buildPublicSharedSettingsPayload(settings: AppSettings): Record<string,
         settings.paymentGateway?.autoRenewVerificationEnabled
       ),
       webhookUrl: settings.paymentGateway?.webhookUrl || '',
+      internationalPaymentGateway: (
+        settings.paymentGateway?.internationalPaymentGateway || ''
+      ).trim(),
     },
     notifications: normalizeNotificationSettings(settings.notifications),
   };
@@ -1244,6 +1266,10 @@ export const qrService = {
           ...remoteObj,
           adminProfile: { ...local.adminProfile, ...remoteObj.adminProfile },
           renewalPricing: { ...local.renewalPricing, ...remoteObj.renewalPricing },
+          paymentGateway: {
+            ...local.paymentGateway,
+            ...remoteObj.paymentGateway,
+          },
         });
       }
     } catch {
@@ -1254,6 +1280,9 @@ export const qrService = {
       organizationName: source.organizationName || 'TAPZO',
       adminWhatsapp: source.adminProfile?.whatsappNumber || '',
       adminUpiId: source.adminProfile?.upiId || '',
+      internationalPaymentGateway: (
+        source.paymentGateway?.internationalPaymentGateway || ''
+      ).trim(),
       renewalPricing: normalizeRenewalPricing(source.renewalPricing),
     };
   },
@@ -1277,22 +1306,8 @@ export const qrService = {
     qr: Pick<DynamicQR, 'slug' | 'mode' | 'upi' | 'title' | 'clientName' | 'isClaimed'>,
     settings?: AppSettings
   ): string {
-    if (
-      qr.mode === 'UPI_PAYMENT' &&
-      qr.upi?.upiMode === 'direct_upi' &&
-      qr.isClaimed !== false &&
-      isValidUpiId(qr.upi.upiId)
-    ) {
-      const upiUri = buildUpiUrl(
-        qr.upi.upiId,
-        qr.upi.payeeName,
-        qr.upi.amount,
-        qr.upi.note,
-        qr.clientName || qr.title
-      );
-      if (upiUri) return upiUri;
-    }
-    return this.getResolverUrl(qr.slug, settings);
+    const resolverUrl = this.getResolverUrl(qr.slug, settings);
+    return computeQrScanPayload(qr, resolverUrl);
   },
 
   getAlerts(): AlertEventLog[] {
@@ -2048,7 +2063,13 @@ export const qrService = {
       fallbackUrl: hydrated.redirect.fallbackUrl || '',
     };
     let nextWhatsapp: WhatsAppData = { phone: '', message: '' };
-    let nextUpi: UpiData = { upiId: '', payeeName: '', amount: '', note: '' };
+    let nextUpi: UpiData = {
+      upiId: '',
+      payeeName: '',
+      amount: '',
+      note: '',
+      upiMode: normalizeUpiQrMode(hydrated.upi?.upiMode),
+    };
     let nextProfile: SmartProfileData | null = null;
 
     if (payload.mode === 'SMART_PROFILE') {
@@ -4252,10 +4273,13 @@ export const qrService = {
   async submitRenewalNotification(
     slug: string,
     input: {
+      paymentMethod?: RenewalPaymentMethod;
       planKey: RenewalPlanKey;
       utrNumber: string;
-      clientNameOrEmail: string;
-      clientUpiId: string;
+      clientName?: string;
+      clientEmail?: string;
+      clientNameOrEmail?: string;
+      clientUpiId?: string;
     }
   ): Promise<{ qr: DynamicQR; notification: RenewalNotification }> {
     const cleanSlug = slug.trim().toLowerCase();
@@ -4263,25 +4287,40 @@ export const qrService = {
       throw new Error('Invalid QR card.');
     }
 
-    const utr = input.utrNumber.trim();
-    if (!utr) {
-      throw new Error('Please enter your UTR Number.');
-    }
-    if (!isValidUtrNumber(utr)) {
-      throw new Error('Enter a valid UTR Number (at least 6 letters or digits).');
-    }
+    const paymentMethod: RenewalPaymentMethod =
+      input.paymentMethod === 'international' ? 'international' : 'national_upi';
 
-    const clientNameOrEmail = input.clientNameOrEmail.trim().slice(0, 160);
-    if (!clientNameOrEmail) {
-      throw new Error('Please enter your Client Name or Email.');
+    const nameCheck = validateRenewalClientName(
+      input.clientName ?? input.clientNameOrEmail ?? ''
+    );
+    if (!nameCheck.valid) {
+      throw new Error(nameCheck.error || 'Please enter your full name.');
     }
+    const cleanName = nameCheck.normalized;
 
-    const clientUpiId = (input.clientUpiId || '').trim().slice(0, 120);
-    if (!clientUpiId) {
-      throw new Error('Please enter your UPI ID used for payment.');
+    const emailCheck = validateRenewalClientEmail(input.clientEmail || '');
+    if (!emailCheck.valid) {
+      throw new Error(emailCheck.error || 'Enter a valid email address.');
     }
-    if (!isValidUpiId(clientUpiId)) {
-      throw new Error('Enter a valid UPI ID (e.g., yourname@okaxis).');
+    const cleanEmail = emailCheck.normalized;
+
+    const refCheck = validateRenewalTransactionRef(input.utrNumber || '', paymentMethod);
+    if (!refCheck.valid) {
+      throw new Error(
+        refCheck.error || 'Enter a valid Transaction Reference ID (at least 6 characters).'
+      );
+    }
+    const cleanRef = refCheck.normalized;
+
+    let cleanUpi = '';
+    if (paymentMethod === 'national_upi') {
+      cleanUpi = (input.clientUpiId || '').trim().slice(0, 120);
+      if (!cleanUpi) {
+        throw new Error('Please enter your UPI ID used for payment.');
+      }
+      if (!isValidRenewalClientUpiId(cleanUpi)) {
+        throw new Error('Enter a valid UPI ID (e.g., yourname@okaxis).');
+      }
     }
 
     if (inFlightRenewalSubmissions.has(cleanSlug)) {
@@ -4313,12 +4352,36 @@ export const qrService = {
         ? existingMeta.renewalRequests
         : [];
 
-      const normalizedUtr = normalizeUtrNumber(utr);
-      const hasDuplicateUtr = existingRequests.some(
-        (req) => normalizeUtrNumber(req.utrNumber || '') === normalizedUtr
+      const normalizedRef = normalizeUtrNumber(cleanRef);
+
+      // Check global duplicate transaction reference across ALL cards in Supabase
+      const { data: allQrRows, error: allFetchErr } = await supabase
+        .from('qr_codes')
+        .select('id, slug, qr_style_json');
+
+      if (allFetchErr) {
+        throw new Error(
+          formatSupabaseError(allFetchErr, 'Failed to verify transaction reference uniqueness')
+        );
+      }
+
+      const duplicateFoundGlobally = (allQrRows || []).some((row) => {
+        const rowTyped = row as { slug?: string; qr_style_json?: unknown };
+        if (isSystemSlug(rowTyped.slug)) return false;
+        const parsedStyle = parseJsonObject(rowTyped.qr_style_json);
+        const meta = (parsedStyle?._tapzo as TapzoStyleMeta | undefined) || {};
+        const reqs = Array.isArray(meta.renewalRequests) ? meta.renewalRequests : [];
+        return reqs.some(
+          (req) => normalizeUtrNumber(req.utrNumber || '') === normalizedRef
+        );
+      });
+
+      const duplicateOnCurrent = existingRequests.some(
+        (req) => normalizeUtrNumber(req.utrNumber || '') === normalizedRef
       );
-      if (hasDuplicateUtr) {
-        throw new Error('This UTR number has already been submitted for this card.');
+
+      if (duplicateFoundGlobally || duplicateOnCurrent) {
+        throw new Error('This transaction reference has already been submitted');
       }
 
       const pubSettings = await this.getPublicRenewalSettings();
@@ -4326,14 +4389,19 @@ export const qrService = {
       const planPrice = pubSettings.renewalPricing[input.planKey] ?? 0;
       const now = new Date().toISOString();
 
+      const clientNameOrEmail = cleanEmail ? `${cleanName} (${cleanEmail})` : cleanName;
+
       const notification: RenewalNotification = {
         id: generateId('ren'),
         qrId: existingRow.id,
         slug: existingRow.slug,
         cardName: getQrCardDisplayName(current),
+        paymentMethod,
+        clientName: cleanName,
+        ...(cleanEmail ? { clientEmail: cleanEmail } : {}),
         clientNameOrEmail,
-        clientUpiId,
-        utrNumber: utr,
+        clientUpiId: cleanUpi,
+        utrNumber: cleanRef,
         planKey: input.planKey,
         planLabel: planMeta.label,
         price: planPrice,

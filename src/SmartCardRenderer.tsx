@@ -26,24 +26,26 @@ import {
   Wallet,
   Youtube,
 } from 'lucide-react';
-import { isQrUnclaimedOrUnassigned } from './qrService';
-import { DynamicQR } from './types/qr';
+import { isQrUnclaimedOrUnassigned } from '../services/qrService';
+import { DynamicQR } from '../types/qr';
+import { downloadQRPng, downloadQRSvg } from '../utils/qrExport';
+import { QRCodeGraphic } from './QRCodeGraphic';
 import {
   getButtonRadiusClass,
   hexWithAlpha,
   parseNicheCategoryList,
   resolveSafeCardPalette,
-} from './smartProfileThemes';
+} from '../utils/smartProfileThemes';
 import {
   buildMailtoUrl,
   buildTelUrl,
   buildUpiUrl,
   buildWhatsAppUrl,
-  downloadVCard,
+  copyTextToClipboard,
   getUpiPayeeFallback,
   isSafeImageSrc,
   validateUrl,
-} from './validation';
+} from '../utils/validation';
 
 interface SmartCardRendererProps {
   qr: DynamicQR | null | undefined;
@@ -60,7 +62,11 @@ export const SmartCardRenderer: React.FC<SmartCardRendererProps> = ({
 }) => {
   const [imgError, setImgError] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
-  const [vcfSaved, setVcfSaved] = useState(false);
+  const [contactCopied, setContactCopied] = useState(false);
+  const [contactNotice, setContactNotice] = useState<{
+    text: string;
+    tone: 'success' | 'empty';
+  } | null>(null);
 
   useEffect(() => {
     setImgError(false);
@@ -68,7 +74,7 @@ export const SmartCardRenderer: React.FC<SmartCardRendererProps> = ({
 
   const handleCopy = (label: string, value: string) => {
     if (!value) return;
-    navigator.clipboard?.writeText(value);
+    void copyTextToClipboard(value);
     setCopiedKey(label);
     setTimeout(() => setCopiedKey(null), 1800);
   };
@@ -754,18 +760,115 @@ export const SmartCardRenderer: React.FC<SmartCardRendererProps> = ({
             </div>
 
             {upiUrl ? (
-              <a
-                href={upiUrl}
-                className={`w-full min-h-[46px] inline-flex items-center justify-center gap-2 px-4 py-3 ${btnRadiusClass} text-sm font-semibold border transition-opacity hover:opacity-95 shadow-md`}
-                style={{
-                  backgroundColor: palette.primaryButtonBg,
-                  color: palette.primaryButtonText,
-                  borderColor: palette.primaryButtonBorder,
-                }}
-              >
-                {highlights?.ctaLabel?.trim() || 'Pay with UPI App'}
-                <ArrowUpRight className="w-4 h-4" />
-              </a>
+              <>
+                <a
+                  href={upiUrl}
+                  className={`w-full min-h-[46px] inline-flex items-center justify-center gap-2 px-4 py-3 ${btnRadiusClass} text-sm font-semibold border transition-opacity hover:opacity-95 shadow-md`}
+                  style={{
+                    backgroundColor: palette.primaryButtonBg,
+                    color: palette.primaryButtonText,
+                    borderColor: palette.primaryButtonBorder,
+                  }}
+                >
+                  {highlights?.ctaLabel?.trim() || 'Pay with UPI App'}
+                  <ArrowUpRight className="w-4 h-4" />
+                </a>
+
+                {qr.upi.upiMode === 'direct_upi' && (
+                  <div
+                    className="p-3.5 rounded-xl border space-y-2.5"
+                    style={{
+                      backgroundColor: palette.tileBg,
+                      borderColor: palette.tileBorder,
+                    }}
+                  >
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="font-semibold" style={{ color: palette.tileText }}>
+                        Direct UPI QR (upi://pay)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleCopy('upi-uri', upiUrl)}
+                        className="inline-flex items-center gap-1 cursor-pointer hover:opacity-80"
+                        style={{ color: palette.primaryAccent }}
+                      >
+                        {copiedKey === 'upi-uri' ? (
+                          <Check className="w-3 h-3 text-emerald-500" />
+                        ) : (
+                          <Copy className="w-3 h-3" />
+                        )}
+                        {copiedKey === 'upi-uri' ? 'Copied URI' : 'Copy URI'}
+                      </button>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <div className="p-1.5 rounded-xl bg-white border border-slate-200 shrink-0">
+                        <QRCodeGraphic
+                          key={upiUrl}
+                          value={upiUrl}
+                          customization={qr.customization}
+                          qrStyleJson={qr.qr_style_json}
+                          size={96}
+                          slug={qr.slug}
+                          includeSlug={qr.customization.includePermanentSlug}
+                        />
+                      </div>
+                      <div className="flex-1 min-w-0 space-y-2">
+                        <div
+                          className="font-mono text-[10px] break-all line-clamp-3 opacity-85"
+                          style={{ color: palette.mutedText }}
+                        >
+                          {upiUrl}
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              downloadQRSvg(
+                                upiUrl,
+                                qr.customization,
+                                qr.slug,
+                                qr.upi.payeeName || resolvedUpiPayee || qr.title,
+                                qr.qr_style_json,
+                                { includeSlug: qr.customization.includePermanentSlug !== false }
+                              )
+                            }
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[11px] font-medium cursor-pointer hover:opacity-85"
+                            style={{
+                              borderColor: palette.tileBorder,
+                              color: palette.tileText,
+                            }}
+                          >
+                            <Download className="w-3 h-3" />
+                            SVG
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              downloadQRPng(
+                                upiUrl,
+                                qr.customization,
+                                qr.slug,
+                                1200,
+                                qr.upi.payeeName || resolvedUpiPayee || qr.title,
+                                qr.qr_style_json,
+                                { includeSlug: qr.customization.includePermanentSlug !== false }
+                              )
+                            }
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[11px] font-medium cursor-pointer hover:opacity-85"
+                            style={{
+                              borderColor: palette.tileBorder,
+                              color: palette.tileText,
+                            }}
+                          >
+                            <Download className="w-3 h-3" />
+                            PNG
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </>
             ) : (
               <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs">
                 Enter a valid UPI ID (e.g. name@okaxis) to enable UPI payments.
@@ -844,10 +947,26 @@ export const SmartCardRenderer: React.FC<SmartCardRendererProps> = ({
 
   const hasAvatar = isSafeImageSrc(p.avatarUrl) && !imgError;
 
-  const handleSaveContact = () => {
-    downloadVCard(p, qr.slug);
-    setVcfSaved(true);
-    setTimeout(() => setVcfSaved(false), 2200);
+  const handleSaveContact = async () => {
+    const rawPhone = (p.phone || '').trim();
+    if (!rawPhone) {
+      setContactCopied(false);
+      setContactNotice({
+        text: 'No phone number added on this card',
+        tone: 'empty',
+      });
+      window.setTimeout(() => setContactNotice(null), 2600);
+      return;
+    }
+
+    await copyTextToClipboard(rawPhone);
+    setContactCopied(true);
+    setContactNotice({
+      text: 'Phone number copied — paste in your Contacts app to save',
+      tone: 'success',
+    });
+    window.setTimeout(() => setContactCopied(false), 2000);
+    window.setTimeout(() => setContactNotice(null), 3200);
   };
 
   const iconAccentColor = palette.isLightSurface ? palette.primaryAccent : palette.primaryAccent;
@@ -990,28 +1109,57 @@ export const SmartCardRenderer: React.FC<SmartCardRendererProps> = ({
         {/* High-Contrast Action Controls & Optional Niche Showcase */}
         <div className="p-5 space-y-5">
           {p.saveContactVcfEnabled !== false && (
-            <button
-              type="button"
-              onClick={handleSaveContact}
-              className={`w-full min-h-[46px] flex items-center justify-center gap-2 py-3 px-4 ${btnRadiusClass} text-sm font-semibold border transition-opacity hover:opacity-95 cursor-pointer shadow-md`}
-              style={{
-                backgroundColor: palette.primaryButtonBg,
-                color: palette.primaryButtonText,
-                borderColor: palette.primaryButtonBorder,
-              }}
-            >
-              {vcfSaved ? (
-                <>
-                  <Check className="w-4 h-4" />
-                  Contact File (.vcf) Downloaded
-                </>
-              ) : (
-                <>
-                  <UserPlus className="w-4 h-4" />
-                  {highlights?.ctaLabel?.trim() || 'Save Contact (.vcf)'}
-                </>
+            <div className="space-y-2">
+              <button
+                type="button"
+                onClick={() => void handleSaveContact()}
+                className={`w-full min-h-[46px] flex items-center justify-center gap-2 py-3 px-4 ${btnRadiusClass} text-sm font-semibold border transition-opacity hover:opacity-95 cursor-pointer shadow-md`}
+                style={{
+                  backgroundColor: palette.primaryButtonBg,
+                  color: palette.primaryButtonText,
+                  borderColor: palette.primaryButtonBorder,
+                }}
+              >
+                {contactCopied ? (
+                  <>
+                    <Check className="w-4 h-4" />
+                    Number Copied!
+                  </>
+                ) : (
+                  <>
+                    <UserPlus className="w-4 h-4" />
+                    {highlights?.ctaLabel?.trim() || 'Save Contact'}
+                  </>
+                )}
+              </button>
+
+              {contactNotice && (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="px-3 py-2 rounded-xl border text-xs font-medium flex items-center justify-center gap-1.5 text-center"
+                  style={{
+                    backgroundColor:
+                      contactNotice.tone === 'success'
+                        ? palette.highlightBg
+                        : palette.tileBg,
+                    borderColor:
+                      contactNotice.tone === 'success'
+                        ? palette.highlightBorder
+                        : palette.tileBorder,
+                    color:
+                      contactNotice.tone === 'success'
+                        ? palette.highlightText
+                        : palette.mutedText,
+                  }}
+                >
+                  {contactNotice.tone === 'success' && (
+                    <Check className="w-3.5 h-3.5 shrink-0 text-emerald-500" />
+                  )}
+                  <span>{contactNotice.text}</span>
+                </div>
               )}
-            </button>
+            </div>
           )}
 
           {/* Optional Niche Highlights (Store Collections, Services, Offer, Timings) */}
@@ -1268,11 +1416,11 @@ export const SmartCardRenderer: React.FC<SmartCardRendererProps> = ({
           >
             <button
               type="button"
-              onClick={handleSaveContact}
+              onClick={() => void handleSaveContact()}
               className="inline-flex items-center gap-1 hover:opacity-80 transition-opacity cursor-pointer"
             >
-              <Download className="w-3 h-3" />
-              vCard 3.0
+              <Copy className="w-3 h-3" />
+              Copy Number
             </button>
             <span className="inline-flex items-center gap-1.5 font-display font-semibold">
               <span

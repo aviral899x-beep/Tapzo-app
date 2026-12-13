@@ -1,4 +1,4 @@
-import { SmartProfileData } from './types/qr';
+import { SmartProfileData } from '../types/qr';
 
 const SAFE_LINK_PROTOCOLS = ['https:', 'http:', 'upi:', 'tel:', 'mailto:'] as const;
 const WEB_PROTOCOLS = ['https:', 'http:'] as const;
@@ -181,6 +181,12 @@ export function isValidUpiId(upiId: string): boolean {
   const trimmed = upiId.trim();
   if (!trimmed || !trimmed.includes('@')) return false;
   return /^[a-zA-Z0-9._-]{2,256}@[a-zA-Z0-9.-]{2,64}$/.test(trimmed);
+}
+
+export function isValidRenewalClientUpiId(upiId: string): boolean {
+  const trimmed = upiId.trim();
+  if (!trimmed) return false;
+  return /^[a-zA-Z0-9._-]{2,256}@[a-zA-Z]{2,64}$/.test(trimmed);
 }
 
 export function buildWhatsAppUrl(phone: string, message: string): string {
@@ -403,3 +409,452 @@ export function downloadVCard(profile: SmartProfileData, slug: string): void {
   document.body.removeChild(anchor);
   URL.revokeObjectURL(url);
 }
+
+export async function copyTextToClipboard(text: string): Promise<boolean> {
+  const value = text ?? '';
+  if (!value || typeof window === 'undefined') return false;
+
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(value);
+      return true;
+    } catch {
+      // Fall through to textarea + execCommand fallback for iframes / mobile WebViews
+    }
+  }
+
+  if (typeof document !== 'undefined') {
+    try {
+      const textarea = document.createElement('textarea');
+      textarea.value = value;
+      textarea.setAttribute('readonly', '');
+      textarea.style.position = 'fixed';
+      textarea.style.top = '-9999px';
+      textarea.style.left = '-9999px';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.focus();
+      textarea.select();
+      const copied = document.execCommand('copy');
+      document.body.removeChild(textarea);
+      return copied;
+    } catch {
+      return false;
+    }
+  }
+
+  return false;
+}
+
+export function computeQrScanPayload(
+  qr: {
+    mode?: string;
+    upi?: {
+      upiId?: string;
+      payeeName?: string;
+      amount?: string;
+      note?: string;
+      upiMode?: 'direct_upi' | 'tapzo_page_redirect' | string;
+    };
+    clientName?: string;
+    title?: string;
+  },
+  resolverUrl: string
+): string {
+  if (
+    qr.mode === 'UPI_PAYMENT' &&
+    qr.upi?.upiMode === 'direct_upi' &&
+    isValidUpiId(qr.upi.upiId || '')
+  ) {
+    const upiUri = buildUpiUrl(
+      qr.upi.upiId || '',
+      qr.upi.payeeName || '',
+      qr.upi.amount || '',
+      qr.upi.note || '',
+      qr.clientName || qr.title || ''
+    );
+    if (upiUri) return upiUri;
+  }
+  return resolverUrl;
+}
+
+export interface InputValidationResult {
+  valid: boolean;
+  normalized: string;
+  error?: string;
+}
+
+const SPAM_NAME_TOKENS = new Set([
+  'test',
+  'testing',
+  'tester',
+  'demo',
+  'sample',
+  'asdf',
+  'asdfg',
+  'asdfgh',
+  'qwer',
+  'qwert',
+  'qwerty',
+  'zxcv',
+  'zxcvb',
+  'zxcvbn',
+  'hjkl',
+  'abcd',
+  'abcde',
+  'xyz',
+  'none',
+  'null',
+  'undefined',
+  'admin',
+  'user',
+  'client',
+  'name',
+  'fake',
+  'spam',
+  'junk',
+  'anonymous',
+  'unknown',
+  'idk',
+  'na',
+]);
+
+const KEYBOARD_MASH_SEQUENCES = [
+  'qwerty',
+  'qwert',
+  'asdfgh',
+  'asdfg',
+  'zxcvbn',
+  'zxcvb',
+  'qazwsx',
+  'poiuy',
+  'lkjhg',
+  'mnbvc',
+];
+
+const DISPOSABLE_OR_FAKE_EMAIL_DOMAINS = new Set([
+  'mailinator.com',
+  'tempmail.com',
+  'temp-mail.org',
+  'guerrillamail.com',
+  '10minutemail.com',
+  'yopmail.com',
+  'trashmail.com',
+  'throwawaymail.com',
+  'fakeinbox.com',
+  'sharklasers.com',
+  'getnada.com',
+  'example.com',
+  'example.org',
+  'example.net',
+  'test.com',
+  'invalid.com',
+  'localhost.com',
+  'mail.test',
+  'asdf.com',
+  'qwer.com',
+  'xyz.com',
+  'fake.com',
+  'spam.com',
+]);
+
+export function validateRenewalClientName(raw: string): InputValidationResult {
+  const cleaned = raw.trim().replace(/\s+/g, ' ');
+  if (!cleaned) {
+    return { valid: false, normalized: '', error: 'Please enter your full name.' };
+  }
+
+  if (cleaned.length < 2 || cleaned.length > 80) {
+    return {
+      valid: false,
+      normalized: cleaned,
+      error: 'Enter your real name (2–80 characters).',
+    };
+  }
+
+  if (/^\d+$/.test(cleaned.replace(/[\s.'-]+/g, '')) || /\d/.test(cleaned)) {
+    return {
+      valid: false,
+      normalized: cleaned,
+      error: 'Enter a valid name using letters (numbers are not allowed).',
+    };
+  }
+
+  if (!/^[\p{L}][\p{L}\s.'-]{0,78}[\p{L}.']$/u.test(cleaned)) {
+    return {
+      valid: false,
+      normalized: cleaned,
+      error: 'Enter a valid name without special symbols.',
+    };
+  }
+
+  const lettersOnly = cleaned.replace(/[^\p{L}]/gu, '');
+  if (lettersOnly.length < 2) {
+    return {
+      valid: false,
+      normalized: cleaned,
+      error: 'Enter your real name (at least 2 letters).',
+    };
+  }
+
+  const lowerFull = cleaned.toLowerCase();
+  const lowerLetters = lettersOnly.toLowerCase();
+
+  // Reject identical repeated characters like "aa", "xxx", "aaaa"
+  if (new Set(lowerLetters).size <= 1) {
+    return {
+      valid: false,
+      normalized: cleaned,
+      error: 'Please enter your real name instead of repeated characters.',
+    };
+  }
+  if (/(.)\1{2,}/i.test(lowerLetters)) {
+    return {
+      valid: false,
+      normalized: cleaned,
+      error: 'Please enter a valid name without repeated character spam.',
+    };
+  }
+
+  // Reject keyboard mash patterns
+  if (KEYBOARD_MASH_SEQUENCES.some((seq) => lowerLetters.includes(seq))) {
+    return {
+      valid: false,
+      normalized: cleaned,
+      error: 'Please enter your real name.',
+    };
+  }
+
+  // Reject placeholder words
+  const tokens = lowerFull.split(/[\s.'-]+/).filter(Boolean);
+  if (SPAM_NAME_TOKENS.has(lowerLetters) || tokens.some((t) => SPAM_NAME_TOKENS.has(t))) {
+    return {
+      valid: false,
+      normalized: cleaned,
+      error: 'Please enter your actual full name (placeholder words are not allowed).',
+    };
+  }
+
+  // Balanced vowel/consonant check for ASCII words >= 4 chars (short names like Om, Ali, Raj, Li pass)
+  for (const token of tokens) {
+    const asciiToken = token.replace(/[^a-z]/g, '');
+    if (asciiToken.length >= 4 && !/[aeiouy]/.test(asciiToken)) {
+      return {
+        valid: false,
+        normalized: cleaned,
+        error: 'Please enter a recognizable real name.',
+      };
+    }
+    if (/[bcdfghjklmnpqrstvwxz]{6,}/.test(asciiToken)) {
+      return {
+        valid: false,
+        normalized: cleaned,
+        error: 'Please enter a recognizable real name.',
+      };
+    }
+  }
+
+  return { valid: true, normalized: cleaned };
+}
+
+export function validateRenewalClientEmail(raw: string): InputValidationResult {
+  const cleaned = raw.trim().toLowerCase();
+  if (!cleaned) {
+    return { valid: true, normalized: '' };
+  }
+
+  if (
+    cleaned.length > 160 ||
+    /\s/.test(cleaned) ||
+    cleaned.includes('..') ||
+    !/^[a-zA-Z0-9._%+-]{1,64}@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*\.[a-zA-Z]{2,24}$/.test(
+      cleaned
+    )
+  ) {
+    return {
+      valid: false,
+      normalized: cleaned,
+      error: 'Enter a valid email address (e.g., name@domain.com).',
+    };
+  }
+
+  const [localPart, domain] = cleaned.split('@');
+  if (!localPart || !domain || localPart.startsWith('.') || localPart.endsWith('.')) {
+    return {
+      valid: false,
+      normalized: cleaned,
+      error: 'Enter a valid email address.',
+    };
+  }
+
+  if (DISPOSABLE_OR_FAKE_EMAIL_DOMAINS.has(domain)) {
+    return {
+      valid: false,
+      normalized: cleaned,
+      error: 'Please use your real email address (disposable or example domains are not allowed).',
+    };
+  }
+
+  const localAlphaNum = localPart.replace(/[^a-z0-9]/g, '');
+  if (localAlphaNum.length < 2 || new Set(localAlphaNum).size <= 1) {
+    return {
+      valid: false,
+      normalized: cleaned,
+      error: 'Please enter a valid personal or business email address.',
+    };
+  }
+
+  if (
+    /(.)\1{4,}/.test(localAlphaNum) ||
+    KEYBOARD_MASH_SEQUENCES.some((seq) => localAlphaNum.includes(seq)) ||
+    SPAM_NAME_TOKENS.has(localAlphaNum)
+  ) {
+    return {
+      valid: false,
+      normalized: cleaned,
+      error: 'Please enter a genuine email address.',
+    };
+  }
+
+  const primaryDomainLabel = domain.split('.')[0] || '';
+  if (
+    primaryDomainLabel.length < 2 ||
+    new Set(primaryDomainLabel).size <= 1 ||
+    KEYBOARD_MASH_SEQUENCES.some((seq) => primaryDomainLabel.includes(seq)) ||
+    (primaryDomainLabel.length >= 5 &&
+      /^[a-z]+$/.test(primaryDomainLabel) &&
+      !/[aeiouy]/.test(primaryDomainLabel))
+  ) {
+    return {
+      valid: false,
+      normalized: cleaned,
+      error: 'Enter an email address with a valid domain name.',
+    };
+  }
+
+  return { valid: true, normalized: cleaned };
+}
+
+const SPAM_TRANSACTION_REFS = new Set([
+  '123456',
+  '1234567',
+  '12345678',
+  '123456789',
+  '1234567890',
+  '012345',
+  '0123456789',
+  '987654',
+  '987654321',
+  'abcdef',
+  'abcdefg',
+  'abcdefgh',
+  'qwerty',
+  'qwerty123',
+  'asdfgh',
+  'asdf123',
+  'test123',
+  'testing',
+  'sample',
+  'sample1',
+  'dummy1',
+  'fakeutr',
+  'utr123',
+  'ref123',
+  'txn123',
+  'xxxxxx',
+  'aaaaaa',
+  '000000',
+  '111111',
+]);
+
+export function validateRenewalTransactionRef(
+  raw: string,
+  paymentMethod: 'national_upi' | 'international' = 'national_upi'
+): InputValidationResult {
+  const cleaned = raw.trim();
+  const label =
+    paymentMethod === 'international' ? 'Transaction Reference ID' : 'UTR / Transaction Reference ID';
+
+  if (!cleaned) {
+    return {
+      valid: false,
+      normalized: '',
+      error: `Please enter your ${label}.`,
+    };
+  }
+
+  if (!/^[a-zA-Z0-9_-]{6,48}$/.test(cleaned)) {
+    return {
+      valid: false,
+      normalized: cleaned,
+      error: `Enter a valid ${label} (6–48 letters or digits, no spaces).`,
+    };
+  }
+
+  const alnum = cleaned.replace(/[^a-zA-Z0-9]/g, '');
+  const lowerAlnum = alnum.toLowerCase();
+  if (alnum.length < 6) {
+    return {
+      valid: false,
+      normalized: cleaned,
+      error: `Enter a valid ${label} with at least 6 letters or digits.`,
+    };
+  }
+
+  if (new Set(lowerAlnum).size <= 1) {
+    return {
+      valid: false,
+      normalized: cleaned,
+      error: `Enter a valid ${label} (repeated single characters are not accepted).`,
+    };
+  }
+
+  if (
+    SPAM_TRANSACTION_REFS.has(lowerAlnum) ||
+    KEYBOARD_MASH_SEQUENCES.some((seq) => lowerAlnum.startsWith(seq)) ||
+    (/(.)\1{7,}/.test(lowerAlnum) && new Set(lowerAlnum).size <= 2)
+  ) {
+    return {
+      valid: false,
+      normalized: cleaned,
+      error: `Enter a genuine ${label} from your payment receipt.`,
+    };
+  }
+
+  return { valid: true, normalized: cleaned };
+}
+
+export interface InternationalGatewayClassification {
+  configured: boolean;
+  isUrl: boolean;
+  value: string;
+  safeUrl: string;
+}
+
+export function classifyInternationalPaymentGateway(
+  raw?: string | null
+): InternationalGatewayClassification {
+  const value = (raw || '').trim();
+  if (!value) {
+    return { configured: false, isUrl: false, value: '', safeUrl: '' };
+  }
+
+  if (/^https?:\/\//i.test(value)) {
+    const check = validateUrl(value, WEB_PROTOCOLS, false);
+    if (check.valid && check.normalized) {
+      return { configured: true, isUrl: true, value, safeUrl: check.normalized };
+    }
+    return { configured: true, isUrl: false, value, safeUrl: '' };
+  }
+
+  if (!value.includes('@') && !/\s/.test(value) && value.includes('.')) {
+    const check = validateUrl(value, WEB_PROTOCOLS, true);
+    if (check.valid && check.normalized) {
+      return { configured: true, isUrl: true, value, safeUrl: check.normalized };
+    }
+  }
+
+  return { configured: true, isUrl: false, value, safeUrl: '' };
+}
+
+

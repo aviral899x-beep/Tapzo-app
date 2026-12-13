@@ -153,6 +153,8 @@ export type CardBillingType = 'SUBSCRIPTION' | 'NON_SUBSCRIPTION';
 
 export type RenewalPlanKey = '1_MONTH' | '3_MONTHS' | '6_MONTHS' | '1_YEAR';
 
+export type RenewalPaymentMethod = 'national_upi' | 'international';
+
 export interface RenewalPricing {
   '1_MONTH': number;
   '3_MONTHS': number;
@@ -177,6 +179,7 @@ export interface PaymentGatewaySettings {
   autoRenewVerificationEnabled: boolean;
   webhookUrl: string;
   secretKey: string;
+  internationalPaymentGateway?: string;
 }
 
 export interface ClientSignInInfo {
@@ -208,6 +211,9 @@ export interface RenewalNotification {
   qrId: string;
   slug: string;
   cardName: string;
+  paymentMethod?: RenewalPaymentMethod;
+  clientName?: string;
+  clientEmail?: string;
   clientNameOrEmail: string;
   clientUpiId?: string;
   utrNumber: string;
@@ -223,6 +229,7 @@ export interface PublicRenewalSettings {
   organizationName: string;
   adminWhatsapp: string;
   adminUpiId: string;
+  internationalPaymentGateway?: string;
   renewalPricing: RenewalPricing;
 }
 

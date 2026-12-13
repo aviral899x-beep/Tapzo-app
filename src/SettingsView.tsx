@@ -23,13 +23,13 @@ import {
   Upload,
   UserCog,
 } from 'lucide-react';
-import { ConfirmModal } from './ConfirmModal';
+import { ConfirmModal } from '../components/ConfirmModal';
 import {
   DEFAULT_NOTIFICATION_SETTINGS,
   normalizeNotificationSettings,
   qrService,
-} from './qrService';
-import { SUPABASE_URL, SupabaseHealthStatus } from './supabaseClient';
+} from '../services/qrService';
+import { SUPABASE_URL, SupabaseHealthStatus } from '../services/supabaseClient';
 import {
   AdminProfileSettings,
   AlertEventLog,
@@ -39,26 +39,27 @@ import {
   PaymentGatewaySettings,
   RenewalPricing,
   WhatsAppApiSettings,
-} from './types/qr';
+} from '../types/qr';
 import {
   BrowserPushPermission,
   getBrowserPushPermission,
   requestBrowserPushPermission,
-} from './notifications';
+} from '../utils/notifications';
 import {
   DEFAULT_EXPIRY_ALERT_TEMPLATE,
   DEFAULT_RENEWAL_PRICING,
   normalizeRenewalPricing,
   RENEWAL_PLANS,
-} from './subscription';
+} from '../utils/subscription';
 import {
+  classifyInternationalPaymentGateway,
   isValidEmail,
   isValidPhone,
   isValidUpiId,
   normalizePhoneNumber,
   validateCustomBaseDomain,
   validateUrl,
-} from './validation';
+} from '../utils/validation';
 
 interface SettingsViewProps {
   settings: AppSettings;
@@ -140,13 +141,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   }));
   const [showWaApiKey, setShowWaApiKey] = useState(false);
 
-  // 5. Future Payment / Auto-Renewal Connection Box
+  // 5. Future Payment / Auto-Renewal Connection & International Gateway Box
   const [paymentGateway, setPaymentGateway] = useState<PaymentGatewaySettings>(() => ({
     autoRenewVerificationEnabled: Boolean(
       settings.paymentGateway?.autoRenewVerificationEnabled
     ),
     webhookUrl: settings.paymentGateway?.webhookUrl || '',
     secretKey: settings.paymentGateway?.secretKey || '',
+    internationalPaymentGateway:
+      settings.paymentGateway?.internationalPaymentGateway || '',
   }));
   const [showGatewaySecret, setShowGatewaySecret] = useState(false);
 
@@ -213,6 +216,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       }
     }
 
+    const cleanIntlGateway = (paymentGateway.internationalPaymentGateway || '').trim();
+    if (cleanIntlGateway && /^https?:\/\//i.test(cleanIntlGateway)) {
+      const intlCheck = validateUrl(cleanIntlGateway, ['https:', 'http:'], false);
+      if (!intlCheck.valid) {
+        nextErrors.intlGateway =
+          intlCheck.error || 'Enter a valid International Payment Link URL or Gateway ID.';
+      }
+    }
+
     if (Object.keys(nextErrors).length > 0) {
       setSubSettingsErrors(nextErrors);
       return;
@@ -231,6 +243,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setAdminProfile(nextAdminProfile);
       setRenewalPricing(nextPricing);
       setExpiryAlertTemplate(nextTemplate);
+      setPaymentGateway((prev) => ({
+        ...prev,
+        webhookUrl: cleanWebhook,
+        secretKey: prev.secretKey.trim(),
+        internationalPaymentGateway: cleanIntlGateway,
+      }));
 
       await onSaveSettings({
         ...settings,
@@ -250,6 +268,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           ...paymentGateway,
           webhookUrl: cleanWebhook,
           secretKey: paymentGateway.secretKey.trim(),
+          internationalPaymentGateway: cleanIntlGateway,
         },
       });
       setSubSavedToast('Subscription, renewal, and alert settings synced to Supabase.');
@@ -654,6 +673,55 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <p className="mt-1 text-xs text-rose-400">{subSettingsErrors.adminUpi}</p>
               )}
             </div>
+          </div>
+
+          <div className="pt-3 border-t border-slate-800/80">
+            <label
+              htmlFor="set-intl-gateway"
+              className="block text-xs font-medium text-slate-300 mb-1.5"
+            >
+              International Payment Gateway / Link{' '}
+              <span className="text-slate-500 font-normal">(Optional)</span>
+            </label>
+            <input
+              id="set-intl-gateway"
+              type="text"
+              value={paymentGateway.internationalPaymentGateway || ''}
+              onChange={(e) => {
+                setPaymentGateway({
+                  ...paymentGateway,
+                  internationalPaymentGateway: e.target.value,
+                });
+                if (subSettingsErrors.intlGateway) {
+                  setSubSettingsErrors((prev) => {
+                    const copy = { ...prev };
+                    delete copy.intlGateway;
+                    return copy;
+                  });
+                }
+              }}
+              placeholder="https://buy.stripe.com/... or PayPal / Wise Gateway ID (e.g., billing@tapzo.in)"
+              maxLength={500}
+              className="w-full px-3.5 py-2 text-sm font-mono bg-[#060911] border border-slate-800 rounded-lg text-white placeholder:text-slate-500 focus:outline-none focus:border-[#3B82F6]"
+            />
+            {subSettingsErrors.intlGateway ? (
+              <p className="mt-1 text-xs text-rose-400">{subSettingsErrors.intlGateway}</p>
+            ) : (
+              <p className="mt-1.5 text-[11px] text-slate-400">
+                {(() => {
+                  const preview = classifyInternationalPaymentGateway(
+                    paymentGateway.internationalPaymentGateway
+                  );
+                  if (!preview.configured) {
+                    return 'Shown when clients choose International Payment on the renewal screen. Accepts a checkout URL (https://...) or gateway ID/label.';
+                  }
+                  if (preview.isUrl) {
+                    return `Detected Payment Link URL — renewal screen will show an "Open Payment Link" button for ${preview.safeUrl}.`;
+                  }
+                  return `Detected Gateway ID / Label — renewal screen will show "${preview.value}" with a one-tap copy button.`;
+                })()}
+              </p>
+            )}
           </div>
         </div>
 
