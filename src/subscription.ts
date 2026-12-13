@@ -3,7 +3,7 @@ import {
   RenewalNotification,
   RenewalPlanKey,
   RenewalPricing,
-} from '../types/qr';
+} from './types/qr';
 import { isValidEmail } from './validation';
 
 export const DEFAULT_RENEWAL_PRICING: RenewalPricing = {
